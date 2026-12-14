@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/glennib/hemli/compare/v0.1.7...v0.2.0) - 2026-12-14
+
+hemli no longer stores secrets in the OS keyring.
+Cached secrets are now files in the OS cache directory with each value encrypted using
+[age](https://age-encryption.org), and only the private key goes in a key store.
+On Linux that key store defaults to the kernel keyring, so hemli no longer needs a Secret Service provider
+(gnome-keyring, KWallet, KeePassXC) to be running.
+
+### Upgrading
+
+- Secrets cached by 0.1.x are not migrated.
+  The first `hemli get` of each secret fetches it again, so pass `--source-sh` or `--source-cmd` that one time.
+- 0.2.0 neither reads nor removes what 0.1.x left behind:
+  the `hemli:<namespace>` entries in the OS keyring and `~/.local/share/hemli/index.json`.
+  Delete them by hand if you want them gone.
+- Source commands are now stored in plain text.
+  If a source command contains a secret itself, rather than fetching one, move that secret out of the command.
+
+### Changed
+
+- [**breaking**] Each cached secret is a JSON file in `~/.cache/hemli` (Linux),
+  `~/Library/Caches/hemli` (macOS) or `%LOCALAPPDATA%\hemli` (Windows).
+  The value is age-encrypted; namespace, name, source command and TTL are plain text.
+- [**breaking**] On Linux the private key lives in the kernel's per-user keyring by default,
+  or in `$XDG_RUNTIME_DIR/hemli/key.txt` where the kernel keyring is unavailable
+  (Docker's default seccomp profile blocks it).
+  Both are cleared on reboot; afterwards `hemli get` fetches each value again with its stored source command. macOS
+  and Windows keep the key in the Keychain or Credential Manager.
+- `hemli list` reads the cache directory instead of an index, and prints secrets sorted by namespace and name.
+- `hemli list`, `hemli edit` and `hemli delete` work without the private key.
+  `hemli inspect` prints the metadata without the value when the value cannot be decrypted.
+
+### Added
+
+- `--key-store` (`HEMLI_KEY_STORE`) chooses where the private key lives: `auto` (default), `kernel`, `runtime`,
+  `keyring` or `file`.
+- `--key-file` (`HEMLI_KEY_FILE`) uses a key file of your choice. hemli creates it if it does not exist
+  and never overwrites it.
+- `--cache-dir` (`HEMLI_CACHE_DIR`) moves the cache directory.
+- The cache directory carries a `CACHEDIR.TAG`, so `tar`, `borg` and `restic` skip it with `--exclude-caches`.
+
+### Fixed
+
+- On Linux, hemli works without a running Secret Service provider, unless you choose `--key-store keyring`.
+- On Windows, large secrets such as a GCP service-account key can be cached.
+  0.1.x stored each secret with its metadata as one Credential Manager entry, which holds at most 2560 bytes of UTF-16
+  (about 1280 characters); now that entry holds only the key.
+
+### Removed
+
+- The secret index at `~/.local/share/hemli/index.json`.
+
 ## [0.1.7](https://github.com/glennib/hemli/compare/v0.1.6...v0.1.7) - 2026-12-14
 
 ### Fixed
