@@ -1,6 +1,6 @@
 [package]
 name = "hemli-cli"
-version = "0.1.7"
+version = "0.2.0"
 edition = "2024"
 repository = "https://github.com/glennib/hemli"
 description = "A secret management CLI tool that fetches secrets on demand and caches them encrypted"
