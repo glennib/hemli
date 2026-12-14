@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## About
 
-hemli is a secret management CLI tool for local development. It caches secrets in the OS-native keyring and fetches them on-demand from external providers via shell commands. Written in Rust (edition 2024).
+hemli is a secret management CLI tool for local development. It fetches secrets on-demand from external providers via shell commands and caches them as age-encrypted files, keeping the private key in a configurable key store. Written in Rust (edition 2024).
 
 ## Build & Development Commands
 
@@ -15,27 +15,30 @@ This project uses `mise` for task orchestration and `cargo nextest` as the test 
 - **Lint:** `cargo clippy --all-targets --all-features -- -D warnings`
 - **Test (all):** `cargo nextest run --all-targets`
 - **Test (single):** `cargo nextest run -E 'test(test_name)'`
-- **Test (integration, requires OS keyring):** `cargo nextest run -- --ignored`
+- **Test (uses the real OS key stores):** `cargo nextest run -- --ignored`
 - **Full CI pipeline:** `mise run ci` (runs format check, clippy, test, build in order)
 
 ## Architecture
 
 The codebase follows a three-layer design:
 
-**CLI Layer** (`src/cli.rs`) — Clap-based argument parsing. Six subcommands: `get`, `delete`, `list`, `inspect`, `edit`, `completions`. Several flags support env var fallbacks via clap's `env` attribute: `HEMLI_NAMESPACE`, `HEMLI_NO_STORE`, `HEMLI_FORCE_REFRESH`, `HEMLI_NO_REFRESH`.
+**CLI Layer** (`src/cli.rs`) — Clap-based argument parsing. Six subcommands: `get`, `delete`, `list`, `inspect`, `edit`, `completions`. Global flags `--key-store`, `--key-file` and `--cache-dir` select where the private key and the cache live. Several flags support env var fallbacks via clap's `env` attribute: `HEMLI_NAMESPACE`, `HEMLI_NO_STORE`, `HEMLI_FORCE_REFRESH`, `HEMLI_NO_REFRESH`, `HEMLI_KEY_STORE`, `HEMLI_KEY_FILE`, `HEMLI_CACHE_DIR`.
 
 **Command Handlers** (`src/main.rs`) — Business logic for each subcommand:
-- `cmd_get`: Check keyring cache → if expired/missing, fetch from source command → store in keyring + update index → print to stdout
-- `cmd_delete`: Remove from keyring and index
-- `cmd_list`: Query index, optionally filter by namespace
-- `cmd_inspect`: Read cached secret from keyring and print full metadata as JSON
+- `cmd_get`: Load key and check cache → if expired/missing, fetch from source command → store in cache (creating the key if needed) → print to stdout
+- `cmd_delete`: Remove the cache file (needs no key)
+- `cmd_list`: Decrypt every cache file the current key can read, optionally filter by namespace
+- `cmd_inspect`: Read a cached secret and print full metadata as JSON
 - `cmd_edit`: Modify metadata (TTL, source command) of a cached secret without re-fetching
 - `completions`: Generate shell completion scripts (bash, zsh, fish, elvish, powershell) via `clap_complete`
 
+Only `get` without `--no-store` creates a key; the other commands treat a missing key as an empty cache.
+
 **Storage & Integration Layer:**
-- `src/store.rs` — Keyring operations. Service name convention: `hemli:<namespace>`. Secrets stored as JSON with metadata.
+- `src/cache.rs` — One age-encrypted file per secret under `<cache dir>/secrets/`, named by a SHA-256 of namespace and name; the plaintext is a `CacheEntry` (namespace, name, `StoredSecret`). A file that fails to decrypt is a cache miss, not an error. The cache dir holds a `CACHEDIR.TAG`.
+- `src/key.rs` — The age post-quantum identity and the key stores that hold it (`KeyStore`). `load` never writes; `load_or_create` generates a key under a file lock when the store is empty or holds garbage, and clears the cache. A user-chosen `--key-file` is never overwritten.
+- `src/fsutil.rs` — Private (0700/0600 on Unix) directory creation and atomic file writes.
 - `src/source.rs` — Executes external commands via `sh -c` (SourceType::Sh) or direct execution (SourceType::Cmd).
-- `src/index.rs` — JSON-based index at `~/.local/share/hemli/index.json` tracking all cached secrets.
 - `src/model.rs` — Data structures: `StoredSecret` (value, TTL, timestamps, source, `recalculate_expires_at`), `SourceType`.
 - `src/error.rs` — Error types via `thiserror`.
 

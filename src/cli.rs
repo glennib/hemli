@@ -1,6 +1,10 @@
+use std::path::PathBuf;
+
 use clap::Parser;
 use clap::Subcommand;
 use clap_complete::Shell;
+
+use crate::key::KeyStoreKind;
 
 /// Parse a TTL value as either a human-readable duration (e.g. "2h", "30m",
 /// "1d12h") or a plain integer (interpreted as seconds for backwards
@@ -16,23 +20,46 @@ fn parse_ttl(s: &str) -> Result<i64, String> {
 
 /// Secret management CLI for local development
 ///
-/// hemli caches secrets in the OS-native keyring and fetches them on-demand
-/// from external providers via shell commands. Secrets are organized by
-/// namespace and automatically re-fetched when their TTL expires.
+/// hemli fetches secrets on-demand from external providers via shell commands
+/// and caches them as age-encrypted files. Secrets are organized by namespace
+/// and automatically re-fetched when their TTL expires.
+///
+/// hemli generates the private key that encrypts the cache itself and keeps it
+/// in the key store selected by --key-store. If the key store is empty, or
+/// holds something other than a key, hemli writes a new key there and clears
+/// the cache. A key file given with --key-file is the exception: hemli creates
+/// it if it is missing, but never overwrites it.
 #[derive(Debug, Parser)]
 #[command(name = "hemli")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
+
+    /// Where to keep the private key that encrypts the cache
+    #[arg(long, global = true, env = "HEMLI_KEY_STORE", value_enum)]
+    pub key_store: Option<KeyStoreKind>,
+
+    /// Key file to use; implies --key-store file
+    ///
+    /// The file must either not exist yet, in which case hemli creates it, or
+    /// contain an age post-quantum identity (AGE-SECRET-KEY-PQ-1...). hemli
+    /// never overwrites it.
+    #[arg(long, global = true, env = "HEMLI_KEY_FILE")]
+    pub key_file: Option<PathBuf>,
+
+    /// Directory for the encrypted cache [default: the OS cache directory,
+    /// e.g. ~/.cache/hemli]
+    #[arg(long, global = true, env = "HEMLI_CACHE_DIR")]
+    pub cache_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Get a secret, fetching from source if needed
     ///
-    /// Checks the keyring cache first. If the secret is missing or expired,
-    /// fetches it from the source command, stores the result in the keyring,
-    /// and prints the value to stdout.
+    /// Checks the cache first. If the secret is missing or expired, fetches it
+    /// from the source command, stores the result in the cache, and prints the
+    /// value to stdout.
     ///
     /// When a secret is stored with a source command, subsequent calls will
     /// automatically re-fetch using that stored source when the TTL expires --
@@ -40,16 +67,14 @@ pub enum Command {
     Get {
         /// Namespace for the secret
         ///
-        /// Groups secrets by project or environment. The keyring service name
-        /// is "hemli:<namespace>", so secrets in different namespaces are fully
-        /// isolated.
+        /// Groups secrets by project or environment. Secrets with the same
+        /// name in different namespaces are independent.
         #[arg(short, long, env = "HEMLI_NAMESPACE")]
         namespace: String,
 
         /// Name of the secret
         ///
-        /// The identifier for this secret within its namespace. Used as the
-        /// keyring account name.
+        /// The identifier for this secret within its namespace.
         secret: String,
 
         /// Force refresh from source even if cached
@@ -66,10 +91,10 @@ pub enum Command {
         #[arg(long, env = "HEMLI_NO_REFRESH", conflicts_with = "force_refresh")]
         no_refresh: bool,
 
-        /// Don't store the fetched secret in keyring
+        /// Don't store the fetched secret in the cache
         ///
-        /// Fetches and prints the secret but does not persist it in the
-        /// keyring or update the index. Useful for one-off lookups.
+        /// Fetches and prints the secret but does not cache it. Useful for
+        /// one-off lookups.
         #[arg(long, env = "HEMLI_NO_STORE")]
         no_store: bool,
 
@@ -102,10 +127,9 @@ pub enum Command {
         source_cmd: Option<String>,
     },
 
-    /// Delete a secret from the keyring
+    /// Delete a secret from the cache
     ///
-    /// Removes the secret from both the keyring and the index. Deleting a
-    /// non-existent secret is a no-op.
+    /// Deleting a non-existent secret is a no-op.
     Delete {
         /// Namespace for the secret
         #[arg(short, long, env = "HEMLI_NAMESPACE")]
@@ -117,9 +141,9 @@ pub enum Command {
 
     /// List stored secrets
     ///
-    /// Prints all cached secrets from the index as tab-separated lines:
-    /// namespace, secret name, and creation timestamp. Use -n to filter
-    /// by namespace.
+    /// Prints all cached secrets as tab-separated lines: namespace, secret
+    /// name, and creation timestamp, sorted by namespace and name. Use -n to
+    /// filter by namespace.
     List {
         /// Filter by namespace
         ///

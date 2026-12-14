@@ -1,6 +1,6 @@
 # hemli
 
-A secret management CLI tool for local development. hemli caches secrets in the OS-native keyring and fetches them on-demand from external providers via shell commands.
+A secret management CLI tool for local development. hemli fetches secrets on-demand from external providers via shell commands and caches them as age-encrypted files, with the private key in a key store of your choice.
 
 ## Installation
 
@@ -59,13 +59,15 @@ hemli delete -n myapp db_password
 ```
 Secret management CLI for local development
 
-hemli caches secrets in the OS-native keyring and fetches them on-demand from external providers via shell commands. Secrets are organized by namespace and automatically re-fetched when their TTL expires.
+hemli fetches secrets on-demand from external providers via shell commands and caches them as age-encrypted files. Secrets are organized by namespace and automatically re-fetched when their TTL expires.
 
-Usage: hemli <COMMAND>
+hemli generates the private key that encrypts the cache itself and keeps it in the key store selected by --key-store. If the key store is empty, or holds something other than a key, hemli writes a new key there and clears the cache. A key file given with --key-file is the exception: hemli creates it if it is missing, but never overwrites it.
+
+Usage: hemli [OPTIONS] <COMMAND>
 
 Commands:
   get          Get a secret, fetching from source if needed
-  delete       Delete a secret from the keyring
+  delete       Delete a secret from the cache
   list         List stored secrets
   inspect      Inspect a cached secret, showing full metadata as JSON
   edit         Edit metadata of a cached secret (TTL, source command)
@@ -73,6 +75,27 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
+      --key-store <KEY_STORE>
+          Where to keep the private key that encrypts the cache
+
+          Possible values:
+          - keyring: The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux
+          - file:    A file: the one given by --key-file, or key.txt in the cache directory
+          
+          [env: HEMLI_KEY_STORE=]
+
+      --key-file <KEY_FILE>
+          Key file to use; implies --key-store file
+          
+          The file must either not exist yet, in which case hemli creates it, or contain an age post-quantum identity (AGE-SECRET-KEY-PQ-1...). hemli never overwrites it.
+          
+          [env: HEMLI_KEY_FILE=]
+
+      --cache-dir <CACHE_DIR>
+          Directory for the encrypted cache [default: the OS cache directory, e.g. ~/.cache/hemli]
+          
+          [env: HEMLI_CACHE_DIR=]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -82,7 +105,7 @@ Options:
 ```
 Get a secret, fetching from source if needed
 
-Checks the keyring cache first. If the secret is missing or expired, fetches it from the source command, stores the result in the keyring, and prints the value to stdout.
+Checks the cache first. If the secret is missing or expired, fetches it from the source command, stores the result in the cache, and prints the value to stdout.
 
 When a secret is stored with a source command, subsequent calls will automatically re-fetch using that stored source when the TTL expires -- no need to pass --source-sh/--source-cmd again.
 
@@ -92,13 +115,13 @@ Arguments:
   <SECRET>
           Name of the secret
           
-          The identifier for this secret within its namespace. Used as the keyring account name.
+          The identifier for this secret within its namespace.
 
 Options:
   -n, --namespace <NAMESPACE>
           Namespace for the secret
           
-          Groups secrets by project or environment. The keyring service name is "hemli:<namespace>", so secrets in different namespaces are fully isolated.
+          Groups secrets by project or environment. Secrets with the same name in different namespaces are independent.
           
           [env: HEMLI_NAMESPACE=]
 
@@ -117,9 +140,9 @@ Options:
           [env: HEMLI_NO_REFRESH=]
 
       --no-store
-          Don't store the fetched secret in keyring
+          Don't store the fetched secret in the cache
           
-          Fetches and prints the secret but does not persist it in the keyring or update the index. Useful for one-off lookups.
+          Fetches and prints the secret but does not cache it. Useful for one-off lookups.
           
           [env: HEMLI_NO_STORE=]
 
@@ -135,10 +158,31 @@ Options:
           
           The command string is passed to the system shell as "sh -c <CMD>". Supports pipes, redirects, and shell syntax. Mutually exclusive with --source-cmd.
 
+      --key-store <KEY_STORE>
+          Where to keep the private key that encrypts the cache
+
+          Possible values:
+          - keyring: The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux
+          - file:    A file: the one given by --key-file, or key.txt in the cache directory
+          
+          [env: HEMLI_KEY_STORE=]
+
       --source-cmd <SOURCE_CMD>
           Source command to run directly
           
           The command string is split on whitespace and executed directly without a shell. Use this when you don't need shell features. Mutually exclusive with --source-sh.
+
+      --key-file <KEY_FILE>
+          Key file to use; implies --key-store file
+          
+          The file must either not exist yet, in which case hemli creates it, or contain an age post-quantum identity (AGE-SECRET-KEY-PQ-1...). hemli never overwrites it.
+          
+          [env: HEMLI_KEY_FILE=]
+
+      --cache-dir <CACHE_DIR>
+          Directory for the encrypted cache [default: the OS cache directory, e.g. ~/.cache/hemli]
+          
+          [env: HEMLI_CACHE_DIR=]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -146,12 +190,18 @@ Options:
 
 <!-- END GENERATED HELP -->
 
-## Stored secret format
+## How secrets are stored
 
-Secrets are stored as JSON in the OS keyring under the service name `hemli:<namespace>`:
+hemli keeps one [age](https://age-encryption.org)-encrypted file per cached secret in its cache directory: `~/.cache/hemli` on Linux, `~/Library/Caches/hemli` on macOS and `%LOCALAPPDATA%\hemli` on Windows (override with `--cache-dir` or `HEMLI_CACHE_DIR`).
+The directory carries a [`CACHEDIR.TAG`](https://bford.info/cachedir/), so backup tools that honour it (`tar`, `borg` and `restic` with `--exclude-caches`) skip it.
+File names are hashes; the namespace and secret name are only inside the encrypted content.
+
+Each file decrypts to JSON:
 
 ```json
 {
+  "namespace": "myapp",
+  "secret": "db_password",
   "value": "the-secret-value",
   "created_at": "2025-01-15T10:30:00Z",
   "source_command": "vault kv get -field=password secret/myapp/db",
@@ -161,9 +211,26 @@ Secrets are stored as JSON in the OS keyring under the service name `hemli:<name
 }
 ```
 
+`hemli inspect` prints the same object without `namespace` and `secret`.
+
+### The private key
+
+hemli generates the age private key (a post-quantum `AGE-SECRET-KEY-PQ-1…` identity) itself and keeps it in the key store chosen with `--key-store` or `HEMLI_KEY_STORE`:
+
+| Key store | Where the key lives |
+| --- | --- |
+| `keyring` (default) | The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux |
+| `file` | `key.txt` in the cache directory, or the file given with `--key-file` / `HEMLI_KEY_FILE` |
+
+hemli considers the key store its own.
+If it is empty, or holds something other than an age post-quantum identity, the next command that stores a secret writes a new key there and clears the cache, since nothing in it can be decrypted any more.
+A file given with `--key-file` is the exception: hemli creates it if it does not exist, but refuses to use or overwrite a file that does not contain such an identity.
+
+A cached secret that does not decrypt with the current key, for example after switching key stores, is treated as not cached: `get` fetches it again and overwrites it.
+
 ## Namespacing
 
-Namespaces let you group secrets by project or environment. The keyring service name is `hemli:<namespace>`, so secrets in different namespaces are fully isolated.
+Namespaces let you group secrets by project or environment. Secrets with the same name in different namespaces are independent.
 
 ```sh
 hemli get -n project-a api_key --source-sh "..."
@@ -222,7 +289,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 # Run unit tests
 cargo nextest run
 
-# Run integration tests (requires OS keyring access)
+# Run the tests that use the real OS key stores
 cargo nextest run -- --ignored
 
 # Full CI pipeline

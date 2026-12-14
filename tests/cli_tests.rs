@@ -1,9 +1,61 @@
+use std::fs;
+use std::path::PathBuf;
+
 use assert_cmd::Command;
 use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
+use tempfile::TempDir;
 
 fn hemli_cmd() -> Command {
-    cargo_bin_cmd!("hemli")
+    let mut cmd = cargo_bin_cmd!("hemli");
+    for var in [
+        "HEMLI_NAMESPACE",
+        "HEMLI_NO_STORE",
+        "HEMLI_FORCE_REFRESH",
+        "HEMLI_NO_REFRESH",
+        "HEMLI_KEY_STORE",
+        "HEMLI_KEY_FILE",
+        "HEMLI_CACHE_DIR",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
+/// A private cache directory and key file, so tests touch no OS key store
+/// and don't see each other's secrets.
+struct Sandbox {
+    dir: TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        self.dir.path().join("cache")
+    }
+
+    fn key_file(&self) -> PathBuf {
+        self.dir.path().join("key.txt")
+    }
+
+    fn cmd(&self) -> Command {
+        let mut cmd = hemli_cmd();
+        cmd.env("HEMLI_CACHE_DIR", self.cache_dir())
+            .env("HEMLI_KEY_FILE", self.key_file());
+        cmd
+    }
+
+    fn secret_files(&self) -> Vec<PathBuf> {
+        match fs::read_dir(self.cache_dir().join("secrets")) {
+            Ok(dir) => dir.map(|e| e.unwrap().path()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
 }
 
 #[test]
@@ -27,19 +79,22 @@ fn test_get_subcommand_help() {
         .stdout(predicate::str::contains("--ttl"))
         .stdout(predicate::str::contains("--force-refresh"))
         .stdout(predicate::str::contains("--no-refresh"))
-        .stdout(predicate::str::contains("--no-store"));
+        .stdout(predicate::str::contains("--no-store"))
+        .stdout(predicate::str::contains("--key-store"))
+        .stdout(predicate::str::contains("--key-file"))
+        .stdout(predicate::str::contains("--cache-dir"));
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn test_unreachable_keyring_reports_cause() {
-    let data_dir = tempfile::tempdir().unwrap();
+    let sandbox = Sandbox::new();
     hemli_cmd()
         .args(["get", "-n", "hemli-test-no-keyring", "x", "--no-store"])
-        .args(["--source-sh", "echo hi"])
+        .args(["--source-sh", "echo hi", "--key-store", "keyring"])
+        .env("HEMLI_CACHE_DIR", sandbox.cache_dir())
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .env("XDG_RUNTIME_DIR", data_dir.path().join("no-runtime-dir"))
-        .env("XDG_DATA_HOME", data_dir.path())
+        .env("XDG_RUNTIME_DIR", sandbox.dir.path().join("no-runtime-dir"))
         .assert()
         .failure()
         .stderr(predicate::str::contains("OS keyring is unavailable"))
@@ -80,69 +135,78 @@ fn test_force_refresh_and_no_refresh_conflict() {
         .failure();
 }
 
-fn test_namespace() -> String {
-    format!("hemli-e2e-test-{}", std::process::id())
-}
-
-fn cleanup(namespace: &str, secret: &str) {
-    let _ = hemli_cmd()
-        .args(["delete", "-n", namespace, secret])
-        .output();
-}
-
 #[test]
-#[ignore] // Requires OS keyring access
 fn test_get_store_and_retrieve() {
-    let ns = test_namespace();
-    let secret = "test-store-retrieve";
-    cleanup(&ns, secret);
+    let sb = Sandbox::new();
 
     // First get: fetch from source
-    hemli_cmd()
-        .args(["get", "-n", &ns, secret, "--source-sh", "echo hello-e2e"])
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec", "--source-sh", "echo hello-e2e"])
         .assert()
         .success()
         .stdout("hello-e2e");
 
     // Second get: should return cached value (no source needed)
-    hemli_cmd()
-        .args(["get", "-n", &ns, secret])
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec"])
         .assert()
         .success()
         .stdout("hello-e2e");
-
-    cleanup(&ns, secret);
 }
 
 #[test]
-#[ignore] // Requires OS keyring access
-fn test_no_refresh_fails_when_not_stored() {
-    let ns = test_namespace();
-    let secret = "test-no-refresh-missing";
-    cleanup(&ns, secret);
-
-    hemli_cmd()
-        .args(["get", "-n", &ns, secret, "--no-refresh"])
-        .assert()
-        .failure();
-
-    cleanup(&ns, secret);
-}
-
-#[test]
-#[ignore] // Requires OS keyring access
-fn test_no_store_does_not_persist() {
-    let ns = test_namespace();
-    let secret = "test-no-store";
-    cleanup(&ns, secret);
-
-    // Get with --no-store
-    hemli_cmd()
+fn test_cache_is_encrypted_and_tagged() {
+    let sb = Sandbox::new();
+    sb.cmd()
         .args([
             "get",
             "-n",
-            &ns,
-            secret,
+            "my-ns",
+            "my-sec",
+            "--source-sh",
+            "echo hunter2",
+        ])
+        .assert()
+        .success();
+
+    let files = sb.secret_files();
+    assert_eq!(files.len(), 1);
+    let bytes = fs::read(&files[0]).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.starts_with("age-encryption.org/v1"));
+    assert!(!text.contains("hunter2"));
+    assert!(!text.contains("my-ns"));
+    assert!(
+        fs::read_to_string(sb.cache_dir().join("CACHEDIR.TAG"))
+            .unwrap()
+            .starts_with("Signature: 8a477f597d28d172789f06886806bc55")
+    );
+    assert!(
+        fs::read_to_string(sb.key_file())
+            .unwrap()
+            .contains("AGE-SECRET-KEY-PQ-1")
+    );
+}
+
+#[test]
+fn test_no_refresh_fails_when_not_stored() {
+    let sb = Sandbox::new();
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not found"));
+}
+
+#[test]
+fn test_no_store_does_not_persist() {
+    let sb = Sandbox::new();
+    sb.cmd()
+        .args([
+            "get",
+            "-n",
+            "ns",
+            "sec",
             "--source-sh",
             "echo ephemeral",
             "--no-store",
@@ -151,36 +215,29 @@ fn test_no_store_does_not_persist() {
         .success()
         .stdout("ephemeral");
 
-    // Should not be cached
-    hemli_cmd()
-        .args(["get", "-n", &ns, secret, "--no-refresh"])
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
         .assert()
         .failure();
-
-    cleanup(&ns, secret);
+    assert!(sb.secret_files().is_empty());
+    assert!(!sb.key_file().exists());
 }
 
 #[test]
-#[ignore] // Requires OS keyring access
 fn test_force_refresh() {
-    let ns = test_namespace();
-    let secret = "test-force-refresh";
-    cleanup(&ns, secret);
-
-    // Store initial value
-    hemli_cmd()
-        .args(["get", "-n", &ns, secret, "--source-sh", "echo old-value"])
+    let sb = Sandbox::new();
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec", "--source-sh", "echo old-value"])
         .assert()
         .success()
         .stdout("old-value");
 
-    // Force refresh with new value
-    hemli_cmd()
+    sb.cmd()
         .args([
             "get",
             "-n",
-            &ns,
-            secret,
+            "ns",
+            "sec",
             "--force-refresh",
             "--source-sh",
             "echo new-value",
@@ -189,44 +246,168 @@ fn test_force_refresh() {
         .success()
         .stdout("new-value");
 
-    // Cached value should be the new one
-    hemli_cmd()
-        .args(["get", "-n", &ns, secret, "--no-refresh"])
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
         .assert()
         .success()
         .stdout("new-value");
-
-    cleanup(&ns, secret);
 }
 
 #[test]
-#[ignore] // Requires OS keyring access
-fn test_list_shows_stored_secrets() {
-    let ns = test_namespace();
-    let secret = "test-list-secret";
-    cleanup(&ns, secret);
+fn test_list_inspect_edit_delete() {
+    let sb = Sandbox::new();
+    for (ns, sec) in [("ns-b", "x"), ("ns-a", "y"), ("ns-a", "x")] {
+        sb.cmd()
+            .args(["get", "-n", ns, sec, "--source-sh", "echo v"])
+            .assert()
+            .success();
+    }
 
-    hemli_cmd()
-        .args(["get", "-n", &ns, secret, "--source-sh", "echo listed"])
-        .assert()
-        .success();
+    let out = sb.cmd().arg("list").output().unwrap();
+    let names: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| l.split('\t').take(2).collect::<Vec<_>>().join("/"))
+        .collect();
+    assert_eq!(names, ["ns-a/x", "ns-a/y", "ns-b/x"]);
 
-    hemli_cmd()
-        .args(["list", "-n", &ns])
+    sb.cmd()
+        .args(["list", "-n", "ns-b"])
         .assert()
         .success()
-        .stdout(predicate::str::contains(&ns))
-        .stdout(predicate::str::contains(secret));
+        .stdout(predicate::str::starts_with("ns-b\tx\t"))
+        .stdout(predicate::str::contains("ns-a").not());
 
-    cleanup(&ns, secret);
+    sb.cmd()
+        .args(["edit", "-n", "ns-a", "x", "--ttl", "2h"])
+        .assert()
+        .success();
+    sb.cmd()
+        .args(["inspect", "-n", "ns-a", "x"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""ttl_seconds": 7200"#))
+        .stdout(predicate::str::contains(r#""value": "v""#));
+
+    sb.cmd()
+        .args(["delete", "-n", "ns-a", "x"])
+        .assert()
+        .success();
+    sb.cmd()
+        .args(["inspect", "-n", "ns-a", "x"])
+        .assert()
+        .failure();
+    assert_eq!(sb.secret_files().len(), 2);
+}
+
+#[test]
+fn test_delete_nonexistent_succeeds() {
+    let sb = Sandbox::new();
+    sb.cmd()
+        .args(["delete", "-n", "ns", "nonexistent-secret"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn test_other_key_means_refetch() {
+    let sb = Sandbox::new();
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec", "--source-sh", "echo first"])
+        .assert()
+        .success();
+
+    let other_key = sb.dir.path().join("other-key.txt");
+    let with_other_key = || {
+        let mut cmd = sb.cmd();
+        cmd.env("HEMLI_KEY_FILE", &other_key);
+        cmd
+    };
+    with_other_key()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
+        .assert()
+        .failure();
+    with_other_key()
+        .args(["get", "-n", "ns", "sec", "--source-sh", "echo second"])
+        .assert()
+        .success()
+        .stdout("second");
+    with_other_key()
+        .args(["get", "-n", "ns", "sec"])
+        .assert()
+        .success()
+        .stdout("second");
+}
+
+#[test]
+fn test_user_key_file_is_never_overwritten() {
+    let sb = Sandbox::new();
+    fs::write(sb.key_file(), "not an age key\n").unwrap();
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec", "--source-sh", "echo v"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("does not contain an age"));
+    assert_eq!(
+        fs::read_to_string(sb.key_file()).unwrap(),
+        "not an age key\n"
+    );
+}
+
+#[test]
+fn test_owned_key_file_is_replaced() {
+    let sb = Sandbox::new();
+    let cmd = || {
+        let mut cmd = hemli_cmd();
+        cmd.env("HEMLI_CACHE_DIR", sb.cache_dir())
+            .env("HEMLI_KEY_STORE", "file");
+        cmd
+    };
+    fs::create_dir_all(sb.cache_dir()).unwrap();
+    fs::write(sb.cache_dir().join("key.txt"), "garbage").unwrap();
+    cmd()
+        .args(["get", "-n", "ns", "sec", "--source-sh", "echo v"])
+        .assert()
+        .success();
+    cmd()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
+        .assert()
+        .success()
+        .stdout("v");
+    assert!(
+        fs::read_to_string(sb.cache_dir().join("key.txt"))
+            .unwrap()
+            .contains("AGE-SECRET-KEY-PQ-1")
+    );
+}
+
+#[test]
+fn test_key_file_conflicts_with_other_store() {
+    let sb = Sandbox::new();
+    sb.cmd()
+        .args(["list", "--key-store", "keyring"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--key-file only applies"));
 }
 
 #[test]
 #[ignore] // Requires OS keyring access
-fn test_delete_nonexistent_succeeds() {
-    let ns = test_namespace();
-    hemli_cmd()
-        .args(["delete", "-n", &ns, "nonexistent-secret"])
+fn test_keyring_key_store() {
+    let sb = Sandbox::new();
+    let cmd = || {
+        let mut cmd = hemli_cmd();
+        cmd.env("HEMLI_CACHE_DIR", sb.cache_dir())
+            .env("HEMLI_KEY_STORE", "keyring");
+        cmd
+    };
+    cmd()
+        .args(["get", "-n", "ns", "sec", "--source-sh", "echo from-keyring"])
         .assert()
         .success();
+    cmd()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
+        .assert()
+        .success()
+        .stdout("from-keyring");
 }

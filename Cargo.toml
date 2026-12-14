@@ -3,7 +3,7 @@ name = "hemli-cli"
 version = "0.1.7"
 edition = "2024"
 repository = "https://github.com/glennib/hemli"
-description = "A secret management CLI tool which uses OS-native keyring and fetches secrets on demand"
+description = "A secret management CLI tool that fetches secrets on demand and caches them encrypted"
 license = "MIT OR Apache-2.0"
 authors = ["Glenn Bitar <glennbitar@gmail.com>"]
 
@@ -19,6 +19,7 @@ lto = "fat"
 codegen-units = 1
 
 [dependencies]
+age = { version = "0.13.0", default-features = false }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 clap_complete = "4.6.12"
@@ -29,6 +30,7 @@ jiff = { version = "1.1.1", features = ["serde"] }
 keyring = "4.2.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11"
 thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter"] }

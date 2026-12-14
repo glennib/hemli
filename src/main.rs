@@ -1,9 +1,10 @@
+mod cache;
 mod cli;
 mod error;
-mod index;
+mod fsutil;
+mod key;
 mod model;
 mod source;
-mod store;
 
 use anyhow::Result;
 use clap::CommandFactory;
@@ -12,11 +13,30 @@ use clap_complete::generate;
 use tracing::debug;
 use tracing_subscriber::EnvFilter;
 
+use crate::cache::Cache;
 use crate::cli::Cli;
 use crate::cli::Command;
 use crate::error::HemliError;
+use crate::key::KeyStore;
 use crate::model::SourceType;
 use crate::model::StoredSecret;
+
+struct Ctx {
+    cache: Cache,
+    key_store: KeyStore,
+}
+
+impl Ctx {
+    fn from_cli(cli: &Cli) -> Result<Self, HemliError> {
+        let cache = Cache::new(match &cli.cache_dir {
+            Some(dir) => dir.clone(),
+            None => cache::default_dir()?,
+        });
+        let key_store = KeyStore::resolve(cli.key_store, cli.key_file.clone(), &cache)?;
+        debug!(cache = %cache.dir().display(), ?key_store, "resolved storage");
+        Ok(Self { cache, key_store })
+    }
+}
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -26,6 +46,13 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
+    if let Command::Completions { shell } = cli.command {
+        let mut cmd = Cli::command();
+        generate(shell, &mut cmd, "hemli", &mut std::io::stdout());
+        return Ok(());
+    }
+
+    let ctx = Ctx::from_cli(&cli)?;
     match cli.command {
         Command::Get {
             namespace,
@@ -37,6 +64,7 @@ fn main() -> Result<()> {
             source_sh,
             source_cmd,
         } => cmd_get(
+            &ctx,
             &namespace,
             &secret,
             force_refresh,
@@ -46,13 +74,10 @@ fn main() -> Result<()> {
             source_sh,
             source_cmd,
         )?,
-        Command::Completions { shell } => {
-            let mut cmd = Cli::command();
-            generate(shell, &mut cmd, "hemli", &mut std::io::stdout());
-        }
-        Command::Delete { namespace, secret } => cmd_delete(&namespace, &secret)?,
-        Command::List { namespace } => cmd_list(namespace.as_deref())?,
-        Command::Inspect { namespace, secret } => cmd_inspect(&namespace, &secret)?,
+        Command::Completions { .. } => unreachable!("handled above"),
+        Command::Delete { namespace, secret } => cmd_delete(&ctx, &namespace, &secret)?,
+        Command::List { namespace } => cmd_list(&ctx, namespace.as_deref())?,
+        Command::Inspect { namespace, secret } => cmd_inspect(&ctx, &namespace, &secret)?,
         Command::Edit {
             namespace,
             secret,
@@ -60,14 +85,24 @@ fn main() -> Result<()> {
             clear_ttl,
             source_sh,
             source_cmd,
-        } => cmd_edit(&namespace, &secret, ttl, clear_ttl, source_sh, source_cmd)?,
+        } => cmd_edit(
+            &ctx, &namespace, &secret, ttl, clear_ttl, source_sh, source_cmd,
+        )?,
     }
 
     Ok(())
 }
 
+fn not_found(namespace: &str, secret: &str) -> HemliError {
+    HemliError::NotFound {
+        namespace: namespace.to_string(),
+        secret: secret.to_string(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cmd_get(
+    ctx: &Ctx,
     namespace: &str,
     secret: &str,
     force_refresh: bool,
@@ -77,22 +112,16 @@ fn cmd_get(
     source_sh: Option<String>,
     source_cmd: Option<String>,
 ) -> Result<()> {
-    let existing = store::get_secret(namespace, secret)?;
+    let key = ctx.key_store.load()?;
+    let existing = match &key {
+        Some(key) => ctx.cache.get(key, namespace, secret)?,
+        None => None,
+    };
 
     if no_refresh {
-        match existing {
-            Some(entry) => {
-                print!("{}", entry.value);
-                return Ok(());
-            }
-            None => {
-                return Err(HemliError::NotFound {
-                    namespace: namespace.to_string(),
-                    secret: secret.to_string(),
-                }
-                .into());
-            }
-        }
+        let entry = existing.ok_or_else(|| not_found(namespace, secret))?;
+        print!("{}", entry.value);
+        return Ok(());
     }
 
     let needs_refresh =
@@ -128,49 +157,39 @@ fn cmd_get(
     let stored = StoredSecret::new(value.clone(), Some(cmd_str), Some(src_type), effective_ttl);
 
     if !no_store {
-        store::set_secret(namespace, secret, &stored)?;
-
-        let idx_path = index::index_path();
-        index::update_index(&idx_path, |idx| {
-            index::upsert_entry(idx, namespace, secret, stored.created_at);
-        })?;
-
-        debug!("stored secret in keyring and index");
+        let key = match key {
+            Some(key) => key,
+            None => ctx.key_store.load_or_create(&ctx.cache)?,
+        };
+        ctx.cache.set(&key, namespace, secret, &stored)?;
+        debug!("stored secret in cache");
     }
 
     print!("{}", value);
     Ok(())
 }
 
-fn cmd_delete(namespace: &str, secret: &str) -> Result<()> {
-    store::delete_secret(namespace, secret)?;
-
-    let idx_path = index::index_path();
-    index::update_index(&idx_path, |idx| {
-        index::remove_entry(idx, namespace, secret);
-    })?;
-
+fn cmd_delete(ctx: &Ctx, namespace: &str, secret: &str) -> Result<()> {
+    ctx.cache.delete(namespace, secret)?;
     eprintln!("Deleted secret '{secret}' from namespace '{namespace}'");
     Ok(())
 }
 
-fn cmd_inspect(namespace: &str, secret: &str) -> Result<()> {
-    let entry = store::get_secret(namespace, secret)?;
-    match entry {
-        Some(stored) => {
-            let json = serde_json::to_string_pretty(&stored)?;
-            println!("{json}");
-            Ok(())
-        }
-        None => Err(HemliError::NotFound {
-            namespace: namespace.to_string(),
-            secret: secret.to_string(),
-        }
-        .into()),
-    }
+fn cmd_inspect(ctx: &Ctx, namespace: &str, secret: &str) -> Result<()> {
+    let key = ctx
+        .key_store
+        .load()?
+        .ok_or_else(|| not_found(namespace, secret))?;
+    let stored = ctx
+        .cache
+        .get(&key, namespace, secret)?
+        .ok_or_else(|| not_found(namespace, secret))?;
+    println!("{}", serde_json::to_string_pretty(&stored)?);
+    Ok(())
 }
 
 fn cmd_edit(
+    ctx: &Ctx,
     namespace: &str,
     secret: &str,
     ttl: Option<i64>,
@@ -182,10 +201,14 @@ fn cmd_edit(
         return Err(HemliError::NoModifications.into());
     }
 
-    let mut stored = store::get_secret(namespace, secret)?.ok_or_else(|| HemliError::NotFound {
-        namespace: namespace.to_string(),
-        secret: secret.to_string(),
-    })?;
+    let key = ctx
+        .key_store
+        .load()?
+        .ok_or_else(|| not_found(namespace, secret))?;
+    let mut stored = ctx
+        .cache
+        .get(&key, namespace, secret)?
+        .ok_or_else(|| not_found(namespace, secret))?;
 
     if clear_ttl {
         stored.ttl_seconds = None;
@@ -203,22 +226,23 @@ fn cmd_edit(
         stored.source_type = Some(SourceType::Cmd);
     }
 
-    store::set_secret(namespace, secret, &stored)?;
+    ctx.cache.set(&key, namespace, secret, &stored)?;
     eprintln!("Updated secret '{secret}' in namespace '{namespace}'");
     Ok(())
 }
 
-fn cmd_list(namespace: Option<&str>) -> Result<()> {
-    let idx_path = index::index_path();
-    let idx = index::load_index(&idx_path)?;
-    let entries = index::filter_entries(&idx, namespace);
-
-    for entry in entries {
+fn cmd_list(ctx: &Ctx, namespace: Option<&str>) -> Result<()> {
+    let Some(key) = ctx.key_store.load()? else {
+        return Ok(());
+    };
+    for entry in ctx.cache.list(&key)? {
+        if namespace.is_some_and(|ns| ns != entry.namespace) {
+            continue;
+        }
         println!(
             "{}\t{}\t{}",
-            entry.namespace, entry.secret, entry.created_at
+            entry.namespace, entry.secret, entry.stored.created_at
         );
     }
-
     Ok(())
 }
