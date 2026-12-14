@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7](https://github.com/glennib/hemli/compare/v0.1.6...v0.1.7) - 2026-12-14
+
+### Fixed
+
+- name the cause when the OS keyring cannot be reached
+
+### Other
+
+- stop Renovate from updating the cargo-dist release workflow
+- upgrade actions/checkout to v7 in hand-written workflows
+- upgrade cargo-dist to 0.34.0
+- *(deps)* upgrade keyring to 4
+- *(deps)* upgrade jiff to 1.1
+- *(deps)* upgrade dirs to 7
+- *(deps)* bump compatible dependency requirements and lockfile
+- Merge pull request #34 from glennib/renovate/serde_json-1.x-lockfile
+- *(deps)* update actions/cache action to v6
+
 ## [0.1.6](https://github.com/glennib/hemli/compare/v0.1.5...v0.1.6) - 2026-04-16
 
 ### Added
