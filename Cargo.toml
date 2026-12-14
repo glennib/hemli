@@ -22,7 +22,7 @@ codegen-units = 1
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 clap_complete = "4.6.12"
-dirs = "6.0.0"
+dirs = "7.0.0"
 fd-lock = "4"
 humantime = "2.4.0"
 jiff = { version = "0.2.46", features = ["serde"] }
