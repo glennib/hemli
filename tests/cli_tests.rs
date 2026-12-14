@@ -392,6 +392,70 @@ fn test_key_file_conflicts_with_other_store() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_runtime_key_store() {
+    let sb = Sandbox::new();
+    let runtime = sb.dir.path().join("run");
+    fs::create_dir(&runtime).unwrap();
+    let cmd = || {
+        let mut cmd = hemli_cmd();
+        cmd.env("HEMLI_CACHE_DIR", sb.cache_dir())
+            .env("HEMLI_KEY_STORE", "runtime")
+            .env("XDG_RUNTIME_DIR", &runtime);
+        cmd
+    };
+
+    cmd()
+        .args(["get", "-n", "ns", "sec", "--source-sh", "echo before"])
+        .assert()
+        .success();
+    cmd()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
+        .assert()
+        .success()
+        .stdout("before");
+    let key_file = runtime.join("hemli").join("key.txt");
+    assert!(
+        fs::read_to_string(&key_file)
+            .unwrap()
+            .contains("AGE-SECRET-KEY-PQ-1")
+    );
+
+    // A reboot empties the runtime directory, so the cache is unreadable.
+    fs::remove_dir_all(runtime.join("hemli")).unwrap();
+    cmd()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
+        .assert()
+        .failure();
+    cmd().arg("list").assert().success().stdout("");
+
+    cmd()
+        .args(["get", "-n", "ns", "other", "--source-sh", "echo after"])
+        .assert()
+        .success();
+    cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("ns\tother\t"));
+    assert_eq!(sb.secret_files().len(), 1);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_runtime_key_store_requires_runtime_dir() {
+    let sb = Sandbox::new();
+    hemli_cmd()
+        .args(["get", "-n", "ns", "sec", "--source-sh", "echo v"])
+        .env("HEMLI_CACHE_DIR", sb.cache_dir())
+        .env("HEMLI_KEY_STORE", "runtime")
+        .env_remove("XDG_RUNTIME_DIR")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("XDG_RUNTIME_DIR is not set"));
+}
+
+#[test]
 #[ignore] // Requires OS keyring access
 fn test_keyring_key_store() {
     let sb = Sandbox::new();

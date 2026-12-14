@@ -19,6 +19,15 @@ const KEYRING_ACCOUNT: &str = "age-identity";
 /// Where hemli keeps the private key that encrypts the cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum KeyStoreKind {
+    /// kernel on Linux, falling back to runtime if the kernel keyring is
+    /// unavailable (e.g. in a container); keyring on macOS and Windows
+    Auto,
+    /// The Linux kernel's per-user keyring: in memory, shared by the user's
+    /// processes, gone after a reboot
+    Kernel,
+    /// key.txt under $XDG_RUNTIME_DIR/hemli: in memory (tmpfs), gone after
+    /// logout or reboot
+    Runtime,
     /// The OS keystore: Keychain on macOS, Credential Manager on Windows,
     /// Secret Service (D-Bus) on Linux
     Keyring,
@@ -58,6 +67,10 @@ impl Key {
 
 #[derive(Debug)]
 pub enum KeyStore {
+    #[cfg(target_os = "linux")]
+    Kernel {
+        description: String,
+    },
     Keyring,
     /// `owned` is false for a path the user chose: hemli creates the file if
     /// it is missing but never overwrites it.
@@ -69,23 +82,69 @@ pub enum KeyStore {
 
 impl KeyStore {
     pub fn resolve(
-        kind: Option<KeyStoreKind>,
+        kind: KeyStoreKind,
         key_file: Option<PathBuf>,
         cache: &Cache,
     ) -> Result<Self, HemliError> {
         match (kind, key_file) {
-            (None | Some(KeyStoreKind::File), Some(path)) => Ok(Self::File { path, owned: false }),
-            (Some(KeyStoreKind::File), None) => Ok(Self::File {
+            (KeyStoreKind::Auto | KeyStoreKind::File, Some(path)) => {
+                Ok(Self::File { path, owned: false })
+            }
+            (KeyStoreKind::File, None) => Ok(Self::File {
                 path: cache.dir().join("key.txt"),
                 owned: true,
             }),
-            (Some(kind), Some(_)) => Err(HemliError::KeyFileConflict(
+            (kind, Some(_)) => Err(HemliError::KeyFileConflict(
                 kind.to_possible_value()
                     .map(|v| v.get_name().to_string())
                     .unwrap_or_default(),
             )),
-            (None | Some(KeyStoreKind::Keyring), None) => Ok(Self::Keyring),
+            (KeyStoreKind::Auto, None) => Self::auto(),
+            (KeyStoreKind::Kernel, None) => Self::kernel(),
+            (KeyStoreKind::Runtime, None) => Self::runtime(),
+            (KeyStoreKind::Keyring, None) => Ok(Self::Keyring),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn auto() -> Result<Self, HemliError> {
+        match kernel::probe() {
+            Ok(()) => Self::kernel(),
+            Err(e) => {
+                debug!(error = %e, "kernel keyring unavailable, using the runtime directory");
+                Self::runtime()
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn auto() -> Result<Self, HemliError> {
+        Ok(Self::Keyring)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    fn auto() -> Result<Self, HemliError> {
+        Self::runtime()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn kernel() -> Result<Self, HemliError> {
+        Ok(Self::Kernel {
+            description: kernel::DESCRIPTION.to_string(),
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn kernel() -> Result<Self, HemliError> {
+        Err(HemliError::KernelKeyringUnsupported)
+    }
+
+    fn runtime() -> Result<Self, HemliError> {
+        let dir = dirs::runtime_dir().ok_or(HemliError::NoRuntimeDir)?;
+        Ok(Self::File {
+            path: dir.join("hemli").join("key.txt"),
+            owned: true,
+        })
     }
 
     fn owned(&self) -> bool {
@@ -97,6 +156,8 @@ impl KeyStore {
 
     fn describe(&self) -> String {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Kernel { description } => format!("kernel keyring key {description}"),
             Self::Keyring => "OS keyring".to_string(),
             Self::File { path, .. } => format!("key file {}", path.display()),
         }
@@ -104,6 +165,9 @@ impl KeyStore {
 
     fn read(&self) -> Result<Option<String>, HemliError> {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Kernel { description } => Ok(kernel::read(description)?
+                .map(|payload| String::from_utf8_lossy(&payload).into_owned())),
             Self::Keyring => match keyring_entry()?.get_password() {
                 Ok(text) => Ok(Some(text)),
                 Err(keyring::Error::NoEntry) => Ok(None),
@@ -119,6 +183,8 @@ impl KeyStore {
 
     fn write(&self, identity: &str) -> Result<(), HemliError> {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Kernel { description } => kernel::write(description, identity)?,
             Self::Keyring => keyring_entry()?.set_password(identity)?,
             Self::File { path, owned } => {
                 if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -198,6 +264,53 @@ fn keyring_entry() -> Result<keyring::Entry, HemliError> {
             (e, _) => e.into(),
         }
     })
+}
+
+/// The key lives in the user keyring (`@u`), which every process of the user
+/// can reach, rather than the session keyring, which differs between login
+/// sessions, systemd units and tmux servers.
+#[cfg(target_os = "linux")]
+mod kernel {
+    use linux_keyutils::KeyError;
+    use linux_keyutils::KeyRing;
+    use linux_keyutils::KeyRingIdentifier;
+
+    pub const DESCRIPTION: &str = "hemli:age-identity";
+
+    /// Keys are created readable only by their possessor, and a process
+    /// possesses `@u` only through a link from its session keyring. pam_keyinit
+    /// adds that link at login, but private or anonymous session keyrings
+    /// (systemd `KeyringMode=private`, `keyctl session -`) lack it.
+    fn user_keyring() -> Result<KeyRing, KeyError> {
+        KeyRing::from_special_id(KeyRingIdentifier::Session, false)?
+            .link_keyring_id(KeyRingIdentifier::User)?;
+        KeyRing::from_special_id(KeyRingIdentifier::User, false)
+    }
+
+    pub fn probe() -> Result<(), KeyError> {
+        user_keyring().map(|_| ())
+    }
+
+    pub fn read(description: &str) -> Result<Option<Vec<u8>>, KeyError> {
+        match user_keyring()?.search(description) {
+            Ok(key) => key.read_to_vec().map(Some),
+            Err(KeyError::KeyDoesNotExist) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Replaces the payload if a key with this description already exists.
+    pub fn write(description: &str, payload: &str) -> Result<(), KeyError> {
+        user_keyring()?.add_key(description, payload)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn remove(description: &str) {
+        if let Ok(key) = user_keyring().and_then(|r| r.search(description)) {
+            let _ = key.invalidate();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -290,16 +403,51 @@ mod tests {
         let cache = Cache::new(PathBuf::from("/c"));
         let path = PathBuf::from("/k");
         assert!(matches!(
-            KeyStore::resolve(None, Some(path.clone()), &cache).unwrap(),
+            KeyStore::resolve(KeyStoreKind::Auto, Some(path.clone()), &cache).unwrap(),
             KeyStore::File { owned: false, .. }
         ));
         assert!(matches!(
-            KeyStore::resolve(Some(KeyStoreKind::File), None, &cache).unwrap(),
+            KeyStore::resolve(KeyStoreKind::File, None, &cache).unwrap(),
             KeyStore::File { owned: true, .. }
         ));
-        assert!(matches!(
-            KeyStore::resolve(Some(KeyStoreKind::Keyring), Some(path), &cache),
-            Err(HemliError::KeyFileConflict(_))
-        ));
+        for kind in [
+            KeyStoreKind::Keyring,
+            KeyStoreKind::Kernel,
+            KeyStoreKind::Runtime,
+        ] {
+            assert!(matches!(
+                KeyStore::resolve(kind, Some(path.clone()), &cache),
+                Err(HemliError::KeyFileConflict(_))
+            ));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore] // Requires the kernel keyring (blocked by Docker's default seccomp profile)
+    fn kernel_store_roundtrip() {
+        let description = format!("hemli-test:{}:roundtrip", std::process::id());
+        let store = KeyStore::Kernel {
+            description: description.clone(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+
+        kernel::remove(&description);
+        assert!(store.load().unwrap().is_none());
+        let created = store.load_or_create(&cache).unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(created.recipient.to_string(), loaded.recipient.to_string());
+
+        kernel::write(&description, "garbage").unwrap();
+        assert!(store.load().unwrap().is_none());
+        let replaced = store.load_or_create(&cache).unwrap();
+        assert_ne!(
+            created.recipient.to_string(),
+            replaced.recipient.to_string()
+        );
+
+        kernel::remove(&description);
+        assert!(store.load().unwrap().is_none());
     }
 }

@@ -36,8 +36,14 @@ pub struct Cli {
     pub command: Command,
 
     /// Where to keep the private key that encrypts the cache
-    #[arg(long, global = true, env = "HEMLI_KEY_STORE", value_enum)]
-    pub key_store: Option<KeyStoreKind>,
+    #[arg(
+        long,
+        global = true,
+        env = "HEMLI_KEY_STORE",
+        value_enum,
+        default_value_t = KeyStoreKind::Auto
+    )]
+    pub key_store: KeyStoreKind,
 
     /// Key file to use; implies --key-store file
     ///

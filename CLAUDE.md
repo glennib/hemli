@@ -36,7 +36,7 @@ Only `get` without `--no-store` creates a key; the other commands treat a missin
 
 **Storage & Integration Layer:**
 - `src/cache.rs` — One age-encrypted file per secret under `<cache dir>/secrets/`, named by a SHA-256 of namespace and name; the plaintext is a `CacheEntry` (namespace, name, `StoredSecret`). A file that fails to decrypt is a cache miss, not an error. The cache dir holds a `CACHEDIR.TAG`.
-- `src/key.rs` — The age post-quantum identity and the key stores that hold it (`KeyStore`). `load` never writes; `load_or_create` generates a key under a file lock when the store is empty or holds garbage, and clears the cache. A user-chosen `--key-file` is never overwritten.
+- `src/key.rs` — The age post-quantum identity and the key stores that hold it (`KeyStore`): Linux kernel user keyring (`@u`, via `linux-keyutils`), a file in `$XDG_RUNTIME_DIR`, the OS keystore (via `keyring`), or a file. `auto` picks kernel → runtime on Linux and keyring on macOS/Windows. `load` never writes; `load_or_create` generates a key under a file lock when the store is empty or holds garbage, and clears the cache. A user-chosen `--key-file` is never overwritten.
 - `src/fsutil.rs` — Private (0700/0600 on Unix) directory creation and atomic file writes.
 - `src/source.rs` — Executes external commands via `sh -c` (SourceType::Sh) or direct execution (SourceType::Cmd).
 - `src/model.rs` — Data structures: `StoredSecret` (value, TTL, timestamps, source, `recalculate_expires_at`), `SourceType`.

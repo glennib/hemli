@@ -1037,6 +1037,7 @@ dependencies = [
  "humantime",
  "jiff",
  "keyring",
+ "linux-keyutils",
  "predicates",
  "serde",
  "serde_json",
@@ -1367,6 +1368,16 @@ version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
 dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "linux-keyutils"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4d249d0a1e4ca042bc7e1689de82ce7b9756cbea5e75a079e5b3093932816d7"
+dependencies = [
+ "bitflags",
  "libc",
 ]
 

@@ -23,6 +23,20 @@ pub enum HemliError {
     #[error("OS keyring is unavailable: {0}")]
     KeyringUnavailable(String),
 
+    #[cfg(target_os = "linux")]
+    #[error("kernel keyring: {0}")]
+    KernelKeyring(#[from] linux_keyutils::KeyError),
+
+    #[cfg(not(target_os = "linux"))]
+    #[error("--key-store kernel is only available on Linux")]
+    KernelKeyringUnsupported,
+
+    #[error(
+        "XDG_RUNTIME_DIR is not set, so there is no runtime directory for the key; choose \
+         --key-store file or --key-store keyring"
+    )]
+    NoRuntimeDir,
+
     #[error(
         "{} does not contain an age post-quantum identity (AGE-SECRET-KEY-PQ-1...); hemli does \
          not overwrite a key file you chose, so delete it or point --key-file elsewhere",

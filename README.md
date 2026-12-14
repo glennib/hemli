@@ -79,10 +79,14 @@ Options:
           Where to keep the private key that encrypts the cache
 
           Possible values:
+          - auto:    kernel on Linux, falling back to runtime if the kernel keyring is unavailable (e.g. in a container); keyring on macOS and Windows
+          - kernel:  The Linux kernel's per-user keyring: in memory, shared by the user's processes, gone after a reboot
+          - runtime: key.txt under $XDG_RUNTIME_DIR/hemli: in memory (tmpfs), gone after logout or reboot
           - keyring: The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux
           - file:    A file: the one given by --key-file, or key.txt in the cache directory
           
           [env: HEMLI_KEY_STORE=]
+          [default: auto]
 
       --key-file <KEY_FILE>
           Key file to use; implies --key-store file
@@ -162,10 +166,14 @@ Options:
           Where to keep the private key that encrypts the cache
 
           Possible values:
+          - auto:    kernel on Linux, falling back to runtime if the kernel keyring is unavailable (e.g. in a container); keyring on macOS and Windows
+          - kernel:  The Linux kernel's per-user keyring: in memory, shared by the user's processes, gone after a reboot
+          - runtime: key.txt under $XDG_RUNTIME_DIR/hemli: in memory (tmpfs), gone after logout or reboot
           - keyring: The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux
           - file:    A file: the one given by --key-file, or key.txt in the cache directory
           
           [env: HEMLI_KEY_STORE=]
+          [default: auto]
 
       --source-cmd <SOURCE_CMD>
           Source command to run directly
@@ -217,10 +225,16 @@ Each file decrypts to JSON:
 
 hemli generates the age private key (a post-quantum `AGE-SECRET-KEY-PQ-1…` identity) itself and keeps it in the key store chosen with `--key-store` or `HEMLI_KEY_STORE`:
 
-| Key store | Where the key lives |
-| --- | --- |
-| `keyring` (default) | The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux |
-| `file` | `key.txt` in the cache directory, or the file given with `--key-file` / `HEMLI_KEY_FILE` |
+| Key store | Where the key lives | Platforms |
+| --- | --- | --- |
+| `auto` (default) | `kernel` on Linux, or `runtime` if the kernel keyring is unavailable (Docker's default seccomp profile blocks it); `keyring` on macOS and Windows | all |
+| `kernel` | The kernel's per-user keyring (`@u`), as `hemli:age-identity`. In memory, readable by your processes in every session (terminals, tmux, systemd user units), gone after a reboot | Linux |
+| `runtime` | `$XDG_RUNTIME_DIR/hemli/key.txt`. On a tmpfs, gone after logout or reboot | Linux and other systems that set `XDG_RUNTIME_DIR` |
+| `keyring` | The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux | all |
+| `file` | `key.txt` in the cache directory, or the file given with `--key-file` / `HEMLI_KEY_FILE` | all |
+
+With `kernel` and `runtime`, the cache is unreadable after a reboot, so secrets are fetched again; pass `--source-sh`/`--source-cmd` on every call if you rely on that.
+On Linux, `keyring` needs a running Secret Service provider (gnome-keyring, KWallet, KeePassXC), which is why it is not the default there.
 
 hemli considers the key store its own.
 If it is empty, or holds something other than an age post-quantum identity, the next command that stores a secret writes a new key there and clears the cache, since nothing in it can be decrypted any more.
