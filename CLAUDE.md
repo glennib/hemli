@@ -26,17 +26,17 @@ The codebase follows a three-layer design:
 
 **Command Handlers** (`src/main.rs`) — Business logic for each subcommand:
 - `cmd_get`: Load key and check cache → if expired/missing, fetch from source command → store in cache (creating the key if needed) → print to stdout
-- `cmd_delete`: Remove the cache file (needs no key)
-- `cmd_list`: Decrypt every cache file the current key can read, optionally filter by namespace
-- `cmd_inspect`: Read a cached secret and print full metadata as JSON
+- `cmd_delete`: Remove the cache file
+- `cmd_list`: List cached secrets from their plaintext metadata, optionally filter by namespace
+- `cmd_inspect`: Print metadata and, if it decrypts, the value as JSON
 - `cmd_edit`: Modify metadata (TTL, source command) of a cached secret without re-fetching
 - `completions`: Generate shell completion scripts (bash, zsh, fish, elvish, powershell) via `clap_complete`
 
-Only `get` without `--no-store` creates a key; the other commands treat a missing key as an empty cache.
+Only `get` without `--no-store` creates a key. `list`, `edit` and `delete` never need one; `inspect` and `get` treat a missing or different key as "value not cached" and fall back to the stored metadata.
 
 **Storage & Integration Layer:**
-- `src/cache.rs` — One age-encrypted file per secret under `<cache dir>/secrets/`, named by a SHA-256 of namespace and name; the plaintext is a `CacheEntry` (namespace, name, `StoredSecret`). A file that fails to decrypt is a cache miss, not an error. The cache dir holds a `CACHEDIR.TAG`.
-- `src/key.rs` — The age post-quantum identity and the key stores that hold it (`KeyStore`): Linux kernel user keyring (`@u`, via `linux-keyutils`), a file in `$XDG_RUNTIME_DIR`, the OS keystore (via `keyring`), or a file. `auto` picks kernel → runtime on Linux and keyring on macOS/Windows. `load` never writes; `load_or_create` generates a key under a file lock when the store is empty or holds garbage, and clears the cache. A user-chosen `--key-file` is never overwritten.
+- `src/cache.rs` — One JSON file per secret under `<cache dir>/secrets/`, named by a SHA-256 of namespace and name: plaintext namespace, name and `SecretMeta`, plus the value as an armored age ciphertext of `SealedValue` (namespace, name, `created_at`, value), which binds the value to its metadata. A value that fails to decrypt or does not match is returned as `None`, not an error. The cache dir holds a `CACHEDIR.TAG`.
+- `src/key.rs` — The age post-quantum identity and the key stores that hold it (`KeyStore`): Linux kernel user keyring (`@u`, via `linux-keyutils`), a file in `$XDG_RUNTIME_DIR`, the OS keystore (via `keyring`), or a file. `auto` picks kernel → runtime on Linux and keyring on macOS/Windows. `load` never writes; `load_or_create` generates a key under a file lock when the store is empty or holds garbage. A user-chosen `--key-file` is never overwritten.
 - `src/fsutil.rs` — Private (0700/0600 on Unix) directory creation and atomic file writes.
 - `src/source.rs` — Executes external commands via `sh -c` (SourceType::Sh) or direct execution (SourceType::Cmd).
 - `src/model.rs` — Data structures: `StoredSecret` (value, TTL, timestamps, source, `recalculate_expires_at`), `SourceType`.

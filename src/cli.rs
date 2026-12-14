@@ -26,8 +26,9 @@ fn parse_ttl(s: &str) -> Result<i64, String> {
 ///
 /// hemli generates the private key that encrypts the cache itself and keeps it
 /// in the key store selected by --key-store. If the key store is empty, or
-/// holds something other than a key, hemli writes a new key there and clears
-/// the cache. A key file given with --key-file is the exception: hemli creates
+/// holds something other than a key, hemli writes a new key there; values
+/// cached under the old key are then fetched again with their stored source
+/// command. A key file given with --key-file is the exception: hemli creates
 /// it if it is missing, but never overwrites it.
 #[derive(Debug, Parser)]
 #[command(name = "hemli")]
@@ -163,7 +164,8 @@ pub enum Command {
     ///
     /// Prints the complete stored secret including value, creation time,
     /// source command, source type, TTL, and expiration time. Errors if the
-    /// secret is not cached.
+    /// secret is not cached. If the value cannot be decrypted with the current
+    /// key, prints the metadata without it.
     Inspect {
         /// Namespace for the secret
         #[arg(short, long, env = "HEMLI_NAMESPACE")]

@@ -224,8 +224,9 @@ impl KeyStore {
         }
     }
 
-    /// Returns the stored key, creating one if there is none. A new key cannot
-    /// decrypt anything already cached, so creating one also clears the cache.
+    /// Returns the stored key, creating one if there is none. Values cached
+    /// under an earlier key no longer decrypt; `get` re-fetches them using
+    /// their metadata.
     pub fn load_or_create(&self, cache: &Cache) -> Result<Key, HemliError> {
         if let Some(key) = self.load()? {
             return Ok(key);
@@ -247,8 +248,7 @@ impl KeyStore {
         }
         let key = Key::generate();
         self.write(key.identity.to_string().expose_secret())?;
-        cache.clear()?;
-        debug!(store = %self.describe(), "created a new key and cleared the cache");
+        debug!(store = %self.describe(), "created a new key");
         Ok(key)
     }
 }
@@ -316,7 +316,7 @@ mod kernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::StoredSecret;
+    use crate::model::SecretMeta;
 
     fn file_store(dir: &std::path::Path, owned: bool) -> KeyStore {
         KeyStore::File {
@@ -353,16 +353,16 @@ mod tests {
     }
 
     #[test]
-    fn creating_a_key_clears_the_cache() {
+    fn creating_a_key_keeps_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::new(dir.path().join("cache"));
         let old = Key::generate();
-        let stored = StoredSecret::new("v".into(), None, None, None);
-        cache.set(&old, "ns", "sec", &stored).unwrap();
-        let store = file_store(dir.path(), true);
-        let new = store.load_or_create(&cache).unwrap();
-        assert!(cache.list(&new).unwrap().is_empty());
-        assert!(cache.list(&old).unwrap().is_empty());
+        let meta = SecretMeta::new(Some("echo v".into()), None, None);
+        cache.set(&old, "ns", "sec", &meta, "v").unwrap();
+        let new = file_store(dir.path(), true).load_or_create(&cache).unwrap();
+        let cached = cache.get(Some(&new), "ns", "sec").unwrap().unwrap();
+        assert!(cached.value.is_none());
+        assert_eq!(cached.meta, meta);
     }
 
     #[test]

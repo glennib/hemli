@@ -18,8 +18,8 @@ use crate::cli::Cli;
 use crate::cli::Command;
 use crate::error::HemliError;
 use crate::key::KeyStore;
+use crate::model::SecretMeta;
 use crate::model::SourceType;
-use crate::model::StoredSecret;
 
 struct Ctx {
     cache: Cache,
@@ -113,24 +113,22 @@ fn cmd_get(
     source_cmd: Option<String>,
 ) -> Result<()> {
     let key = ctx.key_store.load()?;
-    let existing = match &key {
-        Some(key) => ctx.cache.get(key, namespace, secret)?,
-        None => None,
-    };
+    let cached = ctx.cache.get(key.as_ref(), namespace, secret)?;
+    let meta = cached.as_ref().map(|c| &c.meta);
+    let cached_value = cached.as_ref().and_then(|c| c.value.as_deref());
 
     if no_refresh {
-        let entry = existing.ok_or_else(|| not_found(namespace, secret))?;
-        print!("{}", entry.value);
+        let value = cached_value.ok_or_else(|| not_found(namespace, secret))?;
+        print!("{value}");
         return Ok(());
     }
 
-    let needs_refresh =
-        force_refresh || existing.is_none() || existing.as_ref().is_some_and(|e| e.is_expired());
-
-    if !needs_refresh {
-        let entry = existing.unwrap();
+    if let Some(value) = cached_value
+        && !force_refresh
+        && !meta.is_some_and(|m| m.is_expired())
+    {
         debug!("returning cached secret");
-        print!("{}", entry.value);
+        print!("{value}");
         return Ok(());
     }
 
@@ -139,8 +137,8 @@ fn cmd_get(
         (sh.clone(), SourceType::Sh)
     } else if let Some(ref cmd) = source_cmd {
         (cmd.clone(), SourceType::Cmd)
-    } else if let Some(ref entry) = existing {
-        match (&entry.source_command, &entry.source_type) {
+    } else if let Some(meta) = meta {
+        match (&meta.source_command, &meta.source_type) {
             (Some(cmd), Some(st)) => (cmd.clone(), *st),
             _ => return Err(HemliError::NoSource.into()),
         }
@@ -152,20 +150,19 @@ fn cmd_get(
     let value = source::fetch_secret(&cmd_str, &src_type)?;
 
     // Determine TTL: CLI arg takes priority, fall back to existing entry's TTL
-    let effective_ttl = ttl.or_else(|| existing.as_ref().and_then(|e| e.ttl_seconds));
-
-    let stored = StoredSecret::new(value.clone(), Some(cmd_str), Some(src_type), effective_ttl);
+    let effective_ttl = ttl.or_else(|| meta.and_then(|m| m.ttl_seconds));
 
     if !no_store {
+        let new_meta = SecretMeta::new(Some(cmd_str), Some(src_type), effective_ttl);
         let key = match key {
             Some(key) => key,
             None => ctx.key_store.load_or_create(&ctx.cache)?,
         };
-        ctx.cache.set(&key, namespace, secret, &stored)?;
+        ctx.cache.set(&key, namespace, secret, &new_meta, &value)?;
         debug!("stored secret in cache");
     }
 
-    print!("{}", value);
+    print!("{value}");
     Ok(())
 }
 
@@ -175,16 +172,31 @@ fn cmd_delete(ctx: &Ctx, namespace: &str, secret: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+struct InspectOutput<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<&'a str>,
+    #[serde(flatten)]
+    meta: &'a SecretMeta,
+}
+
 fn cmd_inspect(ctx: &Ctx, namespace: &str, secret: &str) -> Result<()> {
-    let key = ctx
-        .key_store
-        .load()?
-        .ok_or_else(|| not_found(namespace, secret))?;
-    let stored = ctx
+    let key = ctx.key_store.load()?;
+    let cached = ctx
         .cache
-        .get(&key, namespace, secret)?
+        .get(key.as_ref(), namespace, secret)?
         .ok_or_else(|| not_found(namespace, secret))?;
-    println!("{}", serde_json::to_string_pretty(&stored)?);
+    if cached.value.is_none() {
+        eprintln!(
+            "The cached value cannot be decrypted with the current key; the next `hemli get` \
+             fetches it again."
+        );
+    }
+    let output = InspectOutput {
+        value: cached.value.as_deref(),
+        meta: &cached.meta,
+    };
+    println!("{}", serde_json::to_string_pretty(&output)?);
     Ok(())
 }
 
@@ -201,47 +213,43 @@ fn cmd_edit(
         return Err(HemliError::NoModifications.into());
     }
 
-    let key = ctx
-        .key_store
-        .load()?
-        .ok_or_else(|| not_found(namespace, secret))?;
-    let mut stored = ctx
+    let mut meta = ctx
         .cache
-        .get(&key, namespace, secret)?
-        .ok_or_else(|| not_found(namespace, secret))?;
+        .get(None, namespace, secret)?
+        .ok_or_else(|| not_found(namespace, secret))?
+        .meta;
 
     if clear_ttl {
-        stored.ttl_seconds = None;
-        stored.recalculate_expires_at();
+        meta.ttl_seconds = None;
+        meta.recalculate_expires_at();
     } else if let Some(ttl) = ttl {
-        stored.ttl_seconds = Some(ttl);
-        stored.recalculate_expires_at();
+        meta.ttl_seconds = Some(ttl);
+        meta.recalculate_expires_at();
     }
 
     if let Some(sh) = source_sh {
-        stored.source_command = Some(sh);
-        stored.source_type = Some(SourceType::Sh);
+        meta.source_command = Some(sh);
+        meta.source_type = Some(SourceType::Sh);
     } else if let Some(cmd) = source_cmd {
-        stored.source_command = Some(cmd);
-        stored.source_type = Some(SourceType::Cmd);
+        meta.source_command = Some(cmd);
+        meta.source_type = Some(SourceType::Cmd);
     }
 
-    ctx.cache.set(&key, namespace, secret, &stored)?;
+    if !ctx.cache.set_meta(namespace, secret, &meta)? {
+        return Err(not_found(namespace, secret).into());
+    }
     eprintln!("Updated secret '{secret}' in namespace '{namespace}'");
     Ok(())
 }
 
 fn cmd_list(ctx: &Ctx, namespace: Option<&str>) -> Result<()> {
-    let Some(key) = ctx.key_store.load()? else {
-        return Ok(());
-    };
-    for entry in ctx.cache.list(&key)? {
+    for entry in ctx.cache.list()? {
         if namespace.is_some_and(|ns| ns != entry.namespace) {
             continue;
         }
         println!(
             "{}\t{}\t{}",
-            entry.namespace, entry.secret, entry.stored.created_at
+            entry.namespace, entry.secret, entry.meta.created_at
         );
     }
     Ok(())

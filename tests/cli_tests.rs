@@ -171,11 +171,18 @@ fn test_cache_is_encrypted_and_tagged() {
 
     let files = sb.secret_files();
     assert_eq!(files.len(), 1);
-    let bytes = fs::read(&files[0]).unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(text.starts_with("age-encryption.org/v1"));
-    assert!(!text.contains("hunter2"));
-    assert!(!text.contains("my-ns"));
+    let text = fs::read_to_string(&files[0]).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(file["namespace"], "my-ns");
+    assert_eq!(file["secret"], "my-sec");
+    assert_eq!(file["source_command"], "echo hunter2");
+    assert!(
+        file["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("-----BEGIN AGE ENCRYPTED FILE-----")
+    );
+    assert!(!text.replace("echo hunter2", "").contains("hunter2"));
     assert!(
         fs::read_to_string(sb.cache_dir().join("CACHEDIR.TAG"))
             .unwrap()
@@ -328,15 +335,28 @@ fn test_other_key_means_refetch() {
         .assert()
         .failure();
     with_other_key()
-        .args(["get", "-n", "ns", "sec", "--source-sh", "echo second"])
+        .args(["edit", "-n", "ns", "sec", "--source-sh", "echo second"])
         .assert()
-        .success()
-        .stdout("second");
+        .success();
+    // The stored source command is readable without the original key.
     with_other_key()
         .args(["get", "-n", "ns", "sec"])
         .assert()
         .success()
         .stdout("second");
+    with_other_key()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
+        .assert()
+        .success()
+        .stdout("second");
+    // The original key can no longer read the value written with the new one.
+    sb.cmd()
+        .args(["inspect", "-n", "ns", "sec"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""value""#).not())
+        .stdout(predicate::str::contains("echo second"))
+        .stderr(predicate::str::contains("cannot be decrypted"));
 }
 
 #[test]
@@ -421,23 +441,28 @@ fn test_runtime_key_store() {
             .contains("AGE-SECRET-KEY-PQ-1")
     );
 
-    // A reboot empties the runtime directory, so the cache is unreadable.
+    // A reboot empties the runtime directory: values become unreadable, but
+    // the metadata, including the source command, survives.
     fs::remove_dir_all(runtime.join("hemli")).unwrap();
     cmd()
         .args(["get", "-n", "ns", "sec", "--no-refresh"])
         .assert()
         .failure();
-    cmd().arg("list").assert().success().stdout("");
-
-    cmd()
-        .args(["get", "-n", "ns", "other", "--source-sh", "echo after"])
-        .assert()
-        .success();
     cmd()
         .arg("list")
         .assert()
         .success()
-        .stdout(predicate::str::starts_with("ns\tother\t"));
+        .stdout(predicate::str::starts_with("ns\tsec\t"));
+    cmd()
+        .args(["get", "-n", "ns", "sec"])
+        .assert()
+        .success()
+        .stdout("before");
+    cmd()
+        .args(["get", "-n", "ns", "sec", "--no-refresh"])
+        .assert()
+        .success()
+        .stdout("before");
     assert_eq!(sb.secret_files().len(), 1);
 }
 

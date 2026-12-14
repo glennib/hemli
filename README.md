@@ -61,7 +61,7 @@ Secret management CLI for local development
 
 hemli fetches secrets on-demand from external providers via shell commands and caches them as age-encrypted files. Secrets are organized by namespace and automatically re-fetched when their TTL expires.
 
-hemli generates the private key that encrypts the cache itself and keeps it in the key store selected by --key-store. If the key store is empty, or holds something other than a key, hemli writes a new key there and clears the cache. A key file given with --key-file is the exception: hemli creates it if it is missing, but never overwrites it.
+hemli generates the private key that encrypts the cache itself and keeps it in the key store selected by --key-store. If the key store is empty, or holds something other than a key, hemli writes a new key there; values cached under the old key are then fetched again with their stored source command. A key file given with --key-file is the exception: hemli creates it if it is missing, but never overwrites it.
 
 Usage: hemli [OPTIONS] <COMMAND>
 
@@ -200,26 +200,29 @@ Options:
 
 ## How secrets are stored
 
-hemli keeps one [age](https://age-encryption.org)-encrypted file per cached secret in its cache directory: `~/.cache/hemli` on Linux, `~/Library/Caches/hemli` on macOS and `%LOCALAPPDATA%\hemli` on Windows (override with `--cache-dir` or `HEMLI_CACHE_DIR`).
+hemli keeps one JSON file per cached secret in its cache directory: `~/.cache/hemli` on Linux, `~/Library/Caches/hemli` on macOS and `%LOCALAPPDATA%\hemli` on Windows (override with `--cache-dir` or `HEMLI_CACHE_DIR`).
 The directory carries a [`CACHEDIR.TAG`](https://bford.info/cachedir/), so backup tools that honour it (`tar`, `borg` and `restic` with `--exclude-caches`) skip it.
-File names are hashes; the namespace and secret name are only inside the encrypted content.
 
-Each file decrypts to JSON:
+Only the value is encrypted, with [age](https://age-encryption.org); the metadata, including the source command, is plain text:
 
 ```json
 {
   "namespace": "myapp",
   "secret": "db_password",
-  "value": "the-secret-value",
   "created_at": "2025-01-15T10:30:00Z",
   "source_command": "vault kv get -field=password secret/myapp/db",
   "source_type": "sh",
   "ttl_seconds": 3600,
-  "expires_at": "2025-01-15T11:30:00Z"
+  "expires_at": "2025-01-15T11:30:00Z",
+  "value": "-----BEGIN AGE ENCRYPTED FILE-----\n...\n-----END AGE ENCRYPTED FILE-----\n"
 }
 ```
 
-`hemli inspect` prints the same object without `namespace` and `secret`.
+So `list` and `edit` work without the key, and when the key is lost (see below) `get` can fetch the value again without `--source-sh`/`--source-cmd`.
+Keep secrets out of source commands: read them from the provider, not from the command line.
+The encrypted part also contains the namespace, name and creation time, so a value copied into another secret's file does not decrypt as that secret.
+
+`hemli inspect` prints the metadata and the decrypted value.
 
 ### The private key
 
@@ -233,14 +236,14 @@ hemli generates the age private key (a post-quantum `AGE-SECRET-KEY-PQ-1…` ide
 | `keyring` | The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux | all |
 | `file` | `key.txt` in the cache directory, or the file given with `--key-file` / `HEMLI_KEY_FILE` | all |
 
-With `kernel` and `runtime`, the cache is unreadable after a reboot, so secrets are fetched again; pass `--source-sh`/`--source-cmd` on every call if you rely on that.
+With `kernel` and `runtime`, cached values are unreadable after a reboot, so the first `get` of each secret runs its stored source command again.
 On Linux, `keyring` needs a running Secret Service provider (gnome-keyring, KWallet, KeePassXC), which is why it is not the default there.
 
 hemli considers the key store its own.
-If it is empty, or holds something other than an age post-quantum identity, the next command that stores a secret writes a new key there and clears the cache, since nothing in it can be decrypted any more.
+If it is empty, or holds something other than an age post-quantum identity, the next command that stores a secret writes a new key there.
 A file given with `--key-file` is the exception: hemli creates it if it does not exist, but refuses to use or overwrite a file that does not contain such an identity.
 
-A cached secret that does not decrypt with the current key, for example after switching key stores, is treated as not cached: `get` fetches it again and overwrites it.
+A cached value that does not decrypt with the current key, for example after a reboot or after switching key stores, is treated as not cached: `get` fetches it again with the stored source command and overwrites it.
 
 ## Namespacing
 
