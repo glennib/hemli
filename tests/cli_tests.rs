@@ -68,6 +68,24 @@ fn test_help() {
 }
 
 #[test]
+fn test_version() {
+    hemli_cmd()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(format!("hemli {}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn test_help_shows_repository() {
+    hemli_cmd()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(env!("CARGO_PKG_REPOSITORY")));
+}
+
+#[test]
 fn test_get_subcommand_help() {
     hemli_cmd()
         .args(["get", "--help"])

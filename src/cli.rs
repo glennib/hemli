@@ -31,7 +31,11 @@ fn parse_ttl(s: &str) -> Result<i64, String> {
 /// command. A key file given with --key-file is the exception: hemli creates
 /// it if it is missing, but never overwrites it.
 #[derive(Debug, Parser)]
-#[command(name = "hemli")]
+#[command(
+    name = "hemli",
+    version,
+    after_help = concat!("Repository: ", env!("CARGO_PKG_REPOSITORY"))
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
