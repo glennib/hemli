@@ -5,8 +5,21 @@ pub fn service_name(namespace: &str) -> String {
     format!("hemli:{namespace}")
 }
 
+/// keyring reports a failed store initialization only as `NoDefaultStore`;
+/// the cause (e.g. no D-Bus session) is kept in `Entry::store_status`.
+fn entry(namespace: &str, name: &str) -> Result<keyring::Entry, HemliError> {
+    keyring::Entry::new(&service_name(namespace), name).map_err(|e| {
+        match (e, keyring::Entry::store_status()) {
+            (keyring::Error::NoDefaultStore, Err(cause)) => {
+                HemliError::KeyringUnavailable(cause.to_string())
+            }
+            (e, _) => e.into(),
+        }
+    })
+}
+
 pub fn get_secret(namespace: &str, name: &str) -> Result<Option<StoredSecret>, HemliError> {
-    let entry = keyring::Entry::new(&service_name(namespace), name)?;
+    let entry = entry(namespace, name)?;
     match entry.get_password() {
         Ok(json) => {
             let secret: StoredSecret = serde_json::from_str(&json)?;
@@ -18,14 +31,14 @@ pub fn get_secret(namespace: &str, name: &str) -> Result<Option<StoredSecret>, H
 }
 
 pub fn set_secret(namespace: &str, name: &str, secret: &StoredSecret) -> Result<(), HemliError> {
-    let entry = keyring::Entry::new(&service_name(namespace), name)?;
+    let entry = entry(namespace, name)?;
     let json = serde_json::to_string(secret)?;
     entry.set_password(&json)?;
     Ok(())
 }
 
 pub fn delete_secret(namespace: &str, name: &str) -> Result<(), HemliError> {
-    let entry = keyring::Entry::new(&service_name(namespace), name)?;
+    let entry = entry(namespace, name)?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),

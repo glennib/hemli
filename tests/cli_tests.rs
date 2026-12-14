@@ -31,6 +31,22 @@ fn test_get_subcommand_help() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_unreachable_keyring_reports_cause() {
+    let data_dir = tempfile::tempdir().unwrap();
+    hemli_cmd()
+        .args(["get", "-n", "hemli-test-no-keyring", "x", "--no-store"])
+        .args(["--source-sh", "echo hi"])
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env("XDG_RUNTIME_DIR", data_dir.path().join("no-runtime-dir"))
+        .env("XDG_DATA_HOME", data_dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("OS keyring is unavailable"))
+        .stderr(predicate::str::contains("zbus"));
+}
+
+#[test]
 fn test_missing_namespace_errors() {
     hemli_cmd()
         .args(["get", "mysecret"])

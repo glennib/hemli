@@ -18,6 +18,9 @@ pub enum HemliError {
     #[error(transparent)]
     Keyring(#[from] keyring::Error),
 
+    #[error("OS keyring is unavailable: {0}")]
+    KeyringUnavailable(String),
+
     #[error(transparent)]
     Serialization(#[from] serde_json::Error),
 
