@@ -1,330 +1,236 @@
 # hemli
 
-A secret management CLI tool for local development. hemli fetches secrets on-demand from external providers via shell commands and caches them as age-encrypted files, with the private key in a key store of your choice.
+hemli keeps encrypted local copies of the secrets you need for development,
+and fetches them again from wherever they really live when the copies expire.
 
-## Installation
+You tell hemli once how to get a secret, as a command:
 
-### With mise (recommended)
+```sh
+hemli get -n myapp db_password --ttl 8h \
+  --source-sh "gcloud secrets versions access latest --secret=db-password --project=my-project"
+```
+
+hemli runs the command, prints its output, and stores it in your cache directory,
+encrypted with [age](https://age-encryption.org).
+From then on, the name is enough:
+
+```sh
+hemli get -n myapp db_password
+```
+
+For the next eight hours this returns the cached value straight away, without a network call or a login prompt.
+After that, the next call runs the stored `gcloud` command again by itself.
+
+## Why it exists
+
+Most projects need a few real secrets to run locally: a database password, an API token, a service-account key.
+They live in a secret manager such as GCP Secret Manager, AWS Secrets Manager, Vault or 1Password.
+Asking the secret manager every time you open a shell or start a dev server is slow,
+and some of them want you to log in or approve each request.
+So the values get copied into a `.env` file, where they sit in plain text, get picked up by backups and editor plugins,
+and now and then end up in a commit.
+
+hemli sits between those two.
+The secret manager is still where each secret is kept and rotated, and hemli only holds a copy that expires.
+The copy is encrypted on disk.
+On Linux, the key it is encrypted with is held in memory by default and is gone after a reboot,
+so the files in the cache directory are useless to anyone who gets hold of them later.
+
+## What hemli doesn't do
+
+- hemli is not a secret manager.
+  It can't create, share or rotate secrets; it only copies values from a tool that can.
+- It doesn't protect your secrets from programs running as you.
+  Any process you start can run `hemli get`, and on Linux the default key stores let it read the key as well.
+  The encryption protects the cache files when they are read somewhere else: in a backup, on a copy of your disk,
+  or on Linux after a reboot.
+- It doesn't hide what you have cached.
+  The namespace, name, TTL and source command of each secret are stored in plain text next to the encrypted value.
+  That is what lets `hemli list` work without the key,
+  and it is why a source command should fetch a secret rather than contain one.
+- It is made for one person's machine, not for CI or production.
+- It doesn't set environment variables or start your program.
+  It prints one value to stdout, and you decide which command gets it,
+  for example with a small script or with [envoke](https://github.com/glennib/envoke)
+  (see [In a project](#in-a-project)).
+
+## Installing
+
+With [mise](https://mise.jdx.dev):
 
 ```sh
 mise use -g github:glennib/hemli
 ```
 
-### With cargo-binstall
+With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), or from source with cargo:
 
 ```sh
 cargo binstall hemli-cli
+cargo install hemli-cli
 ```
 
-### With mise from crates.io
+Prebuilt binaries for Linux, macOS and Windows are on the [releases page](https://github.com/glennib/hemli/releases).
+
+## Using it
+
+### Getting a secret
+
+Every secret has a name and belongs to a namespace, usually one per project.
+The same name in two namespaces is two separate secrets.
+You can pass the namespace with `-n` each time, or set `HEMLI_NAMESPACE` once for the project.
+
+The first `get` of a secret needs a source.
+`--source-sh` runs the command with `sh -c`, so quotes, pipes and `$VARIABLES` work as they would in your shell.
+`--source-cmd` splits the command on whitespace and runs it without a shell,
+so it can't handle an argument that contains spaces.
+On Windows, `--source-sh` needs an `sh` on the `PATH`, such as the one that comes with Git for Windows.
+
+hemli removes leading and trailing whitespace from the command's output,
+and prints the value without a trailing newline.
+If the command fails, `hemli get` fails too and shows what the command wrote to stderr.
+
+A few sources, for different secret managers:
 
 ```sh
-mise use -g cargo:hemli-cli
+# GCP Secret Manager
+hemli get -n myapp db_password --ttl 1h \
+  --source-sh "gcloud secrets versions access latest --secret=db-password --project=my-project"
+
+# AWS Secrets Manager
+hemli get -n myapp api_key --ttl 1h \
+  --source-sh "aws secretsmanager get-secret-value --secret-id my-secret --query SecretString --output text"
+
+# HashiCorp Vault
+hemli get -n myapp db_password --ttl 30m \
+  --source-sh "vault kv get -field=password secret/myapp/db"
+
+# 1Password
+hemli get -n myapp api_token --ttl 2h \
+  --source-sh "op read 'op://vault/item/field'"
 ```
 
-### From source
+### Expiry and refreshing
+
+`--ttl` takes a duration like `30m`, `8h` or `1d12h`, or a number of seconds.
+Once a secret's TTL has passed, the next `get` runs its stored source command again and caches the new value.
+A secret cached without a TTL stays cached until you delete it or hemli loses its key.
+
+If you have rotated a secret and don't want to wait for the TTL, fetch it again right away:
 
 ```sh
-cargo install --path .
+hemli get -n myapp db_password --force-refresh
 ```
 
-## Quick start
+If you are offline and an expired copy is good enough, use it without asking the secret manager:
 
 ```sh
-# Fetch a secret and cache it
-hemli get -n myapp db_password --source-sh "vault kv get -field=password secret/myapp/db"
+hemli get -n myapp db_password --no-refresh
+```
 
-# Retrieve cached secret (no external call)
-hemli get -n myapp db_password
+To look up a secret once without caching it, pass `--no-store`.
 
-# List all cached secrets
+### In a project
+
+Give a secret only to the command that needs it.
+It is tempting to export secrets into your shell so they are always there, with direnv,
+mise's `[env]` or by sourcing a `.env` file.
+But then every command you start from that shell gets them,
+and they are still there after you have moved on to something else.
+A shell that kept the production database password after you switched to local can run a migration against production.
+
+A small script in the project can fetch the secret and start the command with it.
+The variable lives in the script's process and the command it starts, and nowhere else:
+
+```sh
+#!/bin/sh
+# bin/dev: run the dev server with the database password from the secret manager
+set -e
+# Assign and export separately: `export VAR="$(...)"` hides a failing hemli from set -e.
+DATABASE_PASSWORD="$(hemli get -n myapp db_password --ttl 8h \
+  --source-sh 'gcloud secrets versions access latest --secret=db-password --project=my-project')"
+export DATABASE_PASSWORD
+exec npm run dev "$@"
+```
+
+Passing the source on every call costs nothing,
+because hemli only runs it when there is no cached copy or the copy has expired.
+Anyone who checks out the project and has access to the secret manager can run `bin/dev` as it is.
+
+When a project needs several secrets, or different values per environment,
+[envoke](https://github.com/glennib/envoke) does the rest of the job.
+It builds environment variables from literals, commands and templates for each environment you define,
+and `envoke exec` runs a single command with them,
+so they never reach your shell. hemli caches and encrypts the secrets; envoke decides which command gets them.
+In `envoke.yaml`, read a secret through hemli with a `sh` source,
+and use one namespace per environment so that the staging and production copies stay apart:
+
+```yaml
+variables:
+  DATABASE_PASSWORD:
+    envs:
+      local:
+        literal: devpassword
+      staging:
+        sh: >-
+          hemli get -n myapp-staging db_password --ttl 8h
+          --source-sh 'gcloud secrets versions access latest --secret=db-password --project=my-staging-project'
+      production:
+        sh: >-
+          hemli get -n myapp-production db_password --ttl 8h
+          --source-sh 'gcloud secrets versions access latest --secret=db-password --project=my-production-project'
+```
+
+```sh
+envoke exec staging -- npm run dev
+```
+
+### Looking after the cache
+
+```sh
+# List cached secrets: namespace, name and when they were fetched
 hemli list
+hemli list -n myapp
 
-# Inspect a cached secret's metadata
+# Show everything stored about a secret, including the decrypted value, as JSON
 hemli inspect -n myapp db_password
 
-# Edit metadata of a cached secret
-hemli edit -n myapp db_password --ttl 2h
+# Change the TTL or the source command without fetching the secret again
+hemli edit -n myapp db_password --ttl 12h
+hemli edit -n myapp db_password --source-sh "vault kv get -field=password secret/myapp/db"
 
-# Delete a cached secret
+# Forget a secret
 hemli delete -n myapp db_password
 ```
 
-## Commands
-
-<!-- BEGIN GENERATED HELP -->
-
-### `hemli`
-
-```
-Secret management CLI for local development
-
-hemli fetches secrets on-demand from external providers via shell commands and caches them as age-encrypted files. Secrets are organized by namespace and automatically re-fetched when their TTL expires.
-
-hemli generates the private key that encrypts the cache itself and keeps it in the key store selected by --key-store. If the key store is empty, or holds something other than a key, hemli writes a new key there; values cached under the old key are then fetched again with their stored source command. A key file given with --key-file is the exception: hemli creates it if it is missing, but never overwrites it.
-
-Usage: hemli [OPTIONS] <COMMAND>
-
-Commands:
-  get          Get a secret, fetching from source if needed
-  delete       Delete a secret from the cache
-  list         List stored secrets
-  inspect      Inspect a cached secret, showing full metadata as JSON
-  edit         Edit metadata of a cached secret (TTL, source command)
-  completions  Generate shell completion scripts
-  help         Print this message or the help of the given subcommand(s)
-
-Options:
-      --key-store <KEY_STORE>
-          Where to keep the private key that encrypts the cache
-
-          Possible values:
-          - auto:    kernel on Linux, falling back to runtime if the kernel keyring is unavailable (e.g. in a container); keyring on macOS and Windows
-          - kernel:  The Linux kernel's per-user keyring: in memory, shared by the user's processes, gone after a reboot
-          - runtime: key.txt under $XDG_RUNTIME_DIR/hemli: in memory (tmpfs), gone after logout or reboot
-          - keyring: The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux
-          - file:    A file: the one given by --key-file, or key.txt in the cache directory
-          
-          [env: HEMLI_KEY_STORE=]
-          [default: auto]
-
-      --key-file <KEY_FILE>
-          Key file to use; implies --key-store file
-          
-          The file must either not exist yet, in which case hemli creates it, or contain an age post-quantum identity (AGE-SECRET-KEY-PQ-1...). hemli never overwrites it.
-          
-          [env: HEMLI_KEY_FILE=]
-
-      --cache-dir <CACHE_DIR>
-          Directory for the encrypted cache [default: the OS cache directory, e.g. ~/.cache/hemli]
-          
-          [env: HEMLI_CACHE_DIR=]
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-  -V, --version
-          Print version
-
-Repository: https://github.com/glennib/hemli
-```
-
-### `hemli get`
-
-```
-Get a secret, fetching from source if needed
-
-Checks the cache first. If the secret is missing or expired, fetches it from the source command, stores the result in the cache, and prints the value to stdout.
-
-When a secret is stored with a source command, subsequent calls will automatically re-fetch using that stored source when the TTL expires -- no need to pass --source-sh/--source-cmd again.
-
-Usage: hemli get [OPTIONS] --namespace <NAMESPACE> <SECRET>
-
-Arguments:
-  <SECRET>
-          Name of the secret
-          
-          The identifier for this secret within its namespace.
-
-Options:
-  -n, --namespace <NAMESPACE>
-          Namespace for the secret
-          
-          Groups secrets by project or environment. Secrets with the same name in different namespaces are independent.
-          
-          [env: HEMLI_NAMESPACE=]
-
-      --force-refresh
-          Force refresh from source even if cached
-          
-          Re-fetches the secret from the source command regardless of whether a valid cached value exists. Mutually exclusive with --no-refresh.
-          
-          [env: HEMLI_FORCE_REFRESH=]
-
-      --no-refresh
-          Only return cached value, never refresh
-          
-          Returns the cached secret even if expired. Errors if no cached value exists. Mutually exclusive with --force-refresh.
-          
-          [env: HEMLI_NO_REFRESH=]
-
-      --no-store
-          Don't store the fetched secret in the cache
-          
-          Fetches and prints the secret but does not cache it. Useful for one-off lookups.
-          
-          [env: HEMLI_NO_STORE=]
-
-      --ttl <TTL>
-          TTL (duration) for the cached secret
-          
-          Sets how long the cached secret is considered valid. After this duration, the next get call will re-fetch from the source. If omitted, falls back to the TTL stored with the existing cached secret, or no expiration if none was ever set.
-          
-          Accepts a human-readable duration (e.g. "2h", "30m", "1d12h") or a plain number of seconds.
-
-      --source-sh <SOURCE_SH>
-          Source command to run via sh -c
-          
-          The command string is passed to the system shell as "sh -c <CMD>". Supports pipes, redirects, and shell syntax. Mutually exclusive with --source-cmd.
-
-      --key-store <KEY_STORE>
-          Where to keep the private key that encrypts the cache
-
-          Possible values:
-          - auto:    kernel on Linux, falling back to runtime if the kernel keyring is unavailable (e.g. in a container); keyring on macOS and Windows
-          - kernel:  The Linux kernel's per-user keyring: in memory, shared by the user's processes, gone after a reboot
-          - runtime: key.txt under $XDG_RUNTIME_DIR/hemli: in memory (tmpfs), gone after logout or reboot
-          - keyring: The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux
-          - file:    A file: the one given by --key-file, or key.txt in the cache directory
-          
-          [env: HEMLI_KEY_STORE=]
-          [default: auto]
-
-      --source-cmd <SOURCE_CMD>
-          Source command to run directly
-          
-          The command string is split on whitespace and executed directly without a shell. Use this when you don't need shell features. Mutually exclusive with --source-sh.
-
-      --key-file <KEY_FILE>
-          Key file to use; implies --key-store file
-          
-          The file must either not exist yet, in which case hemli creates it, or contain an age post-quantum identity (AGE-SECRET-KEY-PQ-1...). hemli never overwrites it.
-          
-          [env: HEMLI_KEY_FILE=]
-
-      --cache-dir <CACHE_DIR>
-          Directory for the encrypted cache [default: the OS cache directory, e.g. ~/.cache/hemli]
-          
-          [env: HEMLI_CACHE_DIR=]
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
-<!-- END GENERATED HELP -->
-
-## How secrets are stored
-
-hemli keeps one JSON file per cached secret in its cache directory: `~/.cache/hemli` on Linux, `~/Library/Caches/hemli` on macOS and `%LOCALAPPDATA%\hemli` on Windows (override with `--cache-dir` or `HEMLI_CACHE_DIR`).
-The directory carries a [`CACHEDIR.TAG`](https://bford.info/cachedir/), so backup tools that honour it (`tar`, `borg` and `restic` with `--exclude-caches`) skip it.
-
-Only the value is encrypted, with [age](https://age-encryption.org); the metadata, including the source command, is plain text:
-
-```json
-{
-  "namespace": "myapp",
-  "secret": "db_password",
-  "created_at": "2025-01-15T10:30:00Z",
-  "source_command": "vault kv get -field=password secret/myapp/db",
-  "source_type": "sh",
-  "ttl_seconds": 3600,
-  "expires_at": "2025-01-15T11:30:00Z",
-  "value": "-----BEGIN AGE ENCRYPTED FILE-----\n...\n-----END AGE ENCRYPTED FILE-----\n"
-}
-```
-
-So `list` and `edit` work without the key, and when the key is lost (see below) `get` can fetch the value again without `--source-sh`/`--source-cmd`.
-Keep secrets out of source commands: read them from the provider, not from the command line.
-The encrypted part also contains the namespace, name and creation time, so a value copied into another secret's file does not decrypt as that secret.
-
-`hemli inspect` prints the metadata and the decrypted value.
-
-### The private key
-
-hemli generates the age private key (a post-quantum `AGE-SECRET-KEY-PQ-1…` identity) itself and keeps it in the key store chosen with `--key-store` or `HEMLI_KEY_STORE`:
-
-| Key store | Where the key lives | Platforms |
-| --- | --- | --- |
-| `auto` (default) | `kernel` on Linux, or `runtime` if the kernel keyring is unavailable (Docker's default seccomp profile blocks it); `keyring` on macOS and Windows | all |
-| `kernel` | The kernel's per-user keyring (`@u`), as `hemli:age-identity`. In memory, readable by your processes in every session (terminals, tmux, systemd user units), gone after a reboot | Linux |
-| `runtime` | `$XDG_RUNTIME_DIR/hemli/key.txt`. On a tmpfs, gone after logout or reboot | Linux and other systems that set `XDG_RUNTIME_DIR` |
-| `keyring` | The OS keystore: Keychain on macOS, Credential Manager on Windows, Secret Service (D-Bus) on Linux | all |
-| `file` | `key.txt` in the cache directory, or the file given with `--key-file` / `HEMLI_KEY_FILE` | all |
-
-With `kernel` and `runtime`, cached values are unreadable after a reboot, so the first `get` of each secret runs its stored source command again.
-On Linux, `keyring` needs a running Secret Service provider (gnome-keyring, KWallet, KeePassXC), which is why it is not the default there.
-
-hemli considers the key store its own.
-If it is empty, or holds something other than an age post-quantum identity, the next command that stores a secret writes a new key there.
-A file given with `--key-file` is the exception: hemli creates it if it does not exist, but refuses to use or overwrite a file that does not contain such an identity.
-
-A cached value that does not decrypt with the current key, for example after a reboot or after switching key stores, is treated as not cached: `get` fetches it again with the stored source command and overwrites it.
-
-## Namespacing
-
-Namespaces let you group secrets by project or environment. Secrets with the same name in different namespaces are independent.
-
-```sh
-hemli get -n project-a api_key --source-sh "..."
-hemli get -n project-b api_key --source-sh "..."  # independent secret
-```
-
-## Provider examples
-
-### Google Cloud Secret Manager
-
-```sh
-hemli get -n myapp db_password \
-  --source-sh "gcloud secrets versions access latest --secret=db-password --project=my-project" \
-  --ttl 1h
-```
-
-### AWS Secrets Manager
-
-```sh
-hemli get -n myapp api_key \
-  --source-sh "aws secretsmanager get-secret-value --secret-id my-secret --query SecretString --output text" \
-  --ttl 1h
-```
-
-### HashiCorp Vault
-
-```sh
-hemli get -n myapp db_password \
-  --source-sh "vault kv get -field=password secret/myapp/db" \
-  --ttl 30m
-```
-
-### 1Password CLI
-
-```sh
-hemli get -n myapp api_token \
-  --source-sh "op read 'op://vault/item/field'" \
-  --ttl 2h
-```
-
-### Environment variable passthrough
-
-```sh
-hemli get -n myapp some_secret --source-sh "printenv SOME_SECRET"
-```
-
-## Development
-
-```sh
-# Format
-cargo fmt
-
-# Lint
-cargo clippy --all-targets --all-features -- -D warnings
-
-# Run unit tests
-cargo nextest run
-
-# Run the tests that use the real OS key stores
-cargo nextest run -- --ignored
-
-# Full CI pipeline
-mise run ci
-```
-
-## Logging
-
-hemli uses `tracing` for internal logging, output to stderr. Set the `RUST_LOG` environment variable to control verbosity:
-
-```sh
-RUST_LOG=debug hemli get -n myapp secret_name
-```
+`hemli --help` and `hemli <command> --help` describe every option.
+`hemli completions <shell>` prints a completion script for bash, zsh, fish, elvish or PowerShell.
+
+## Where hemli keeps things
+
+Each cached secret is one JSON file in hemli's cache directory: `~/.cache/hemli` on Linux,
+`~/Library/Caches/hemli` on macOS and `%LOCALAPPDATA%\hemli` on Windows.
+You can move it with `--cache-dir` or `HEMLI_CACHE_DIR`.
+The directory has a [`CACHEDIR.TAG`](https://bford.info/cachedir/) file, so `tar`,
+`borg` and `restic` leave it out of backups when run with `--exclude-caches`.
+
+hemli creates its own age key the first time it stores a secret.
+On Linux it keeps the key in the kernel's keyring for your user,
+or in `$XDG_RUNTIME_DIR` in containers where the kernel keyring is blocked.
+Both are in memory only, so after a reboot the first `get` of each secret fetches it again.
+On macOS the key goes in the Keychain and on Windows in the Credential Manager, where it survives reboots.
+If you'd rather keep the key across reboots on Linux too, use `--key-store keyring`
+(it needs a Secret Service provider such as gnome-keyring or KWallet) or `--key-store file`.
+
+If the key is lost or replaced, hemli treats the cached values as missing
+and fetches them again with their stored source commands.
+There is nothing to repair.
+
+## Developing
+
+The project uses [mise](https://mise.jdx.dev) to run its tasks.
+`mise run ci` runs the same checks as CI: formatting, clippy, the tests and a build.
+`cargo nextest run -- --ignored` runs the tests that use the real OS key stores.
+Set `RUST_LOG=debug` to see what hemli is doing.
 
 ## License
 
