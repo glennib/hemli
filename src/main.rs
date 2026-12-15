@@ -6,6 +6,8 @@ mod key;
 mod model;
 mod source;
 
+use std::io::IsTerminal;
+
 use anyhow::Result;
 use clap::CommandFactory;
 use clap::Parser;
@@ -41,10 +43,17 @@ impl Ctx {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    tracing_subscriber::fmt()
+    let subscriber = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new(&cli.log))
-        .with_writer(std::io::stderr)
-        .init();
+        .with_writer(std::io::stderr);
+    // `with_ansi(true)` would override tracing-subscriber's NO_COLOR handling,
+    // so colours are only ever switched off here.
+    let subscriber = if std::io::stderr().is_terminal() {
+        subscriber
+    } else {
+        subscriber.with_ansi(false)
+    };
+    subscriber.init();
 
     if let Command::Completions { shell } = cli.command {
         let mut cmd = Cli::command();
