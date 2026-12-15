@@ -1,9 +1,14 @@
 use std::process::Command;
+use std::time::Instant;
+
+use tracing::debug;
+use tracing::trace;
 
 use crate::error::HemliError;
 use crate::model::SourceType;
 
 pub fn fetch_secret(command: &str, source_type: &SourceType) -> Result<String, HemliError> {
+    let started = Instant::now();
     let output = match source_type {
         SourceType::Sh => Command::new("sh").arg("-c").arg(command).output()?,
         SourceType::Cmd => {
@@ -14,14 +19,23 @@ pub fn fetch_secret(command: &str, source_type: &SourceType) -> Result<String, H
             Command::new(parts[0]).args(&parts[1..]).output()?
         }
     };
+    debug!(
+        status = %output.status,
+        elapsed = ?started.elapsed(),
+        stdout_bytes = output.stdout.len(),
+        "source command finished"
+    );
 
+    let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(HemliError::SourceFailed(format!(
             "command exited with {}: {}",
             output.status,
             stderr.trim()
         )));
+    }
+    if !stderr.trim().is_empty() {
+        trace!(stderr = %stderr.trim(), "source command wrote to stderr");
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);

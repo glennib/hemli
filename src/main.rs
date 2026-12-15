@@ -13,6 +13,7 @@ use clap::CommandFactory;
 use clap::Parser;
 use clap_complete::generate;
 use tracing::debug;
+use tracing::instrument;
 use tracing_subscriber::EnvFilter;
 
 use crate::cache::Cache;
@@ -110,6 +111,7 @@ fn not_found(namespace: &str, secret: &str) -> HemliError {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[instrument(name = "get", level = "debug", skip_all, fields(%namespace, %secret))]
 fn cmd_get(
     ctx: &Ctx,
     namespace: &str,
@@ -128,53 +130,85 @@ fn cmd_get(
 
     if no_refresh {
         let value = cached_value.ok_or_else(|| not_found(namespace, secret))?;
+        debug!(
+            expires_at = meta.and_then(|m| m.expires_at).map(tracing::field::display),
+            "returning cached secret without checking expiry"
+        );
         print!("{value}");
         return Ok(());
     }
 
-    if let Some(value) = cached_value
-        && !force_refresh
-        && !meta.is_some_and(|m| m.is_expired())
-    {
-        debug!("returning cached secret");
-        print!("{value}");
-        return Ok(());
-    }
+    let reason = match (meta, cached_value) {
+        (None, _) => "not cached",
+        (Some(_), None) if key.is_none() => "no key to decrypt the cached value",
+        (Some(_), None) => "cached value cannot be decrypted",
+        (Some(_), Some(_)) if force_refresh => "refresh forced",
+        (Some(m), Some(_)) if m.is_expired() => "cached value expired",
+        (Some(m), Some(value)) => {
+            debug!(
+                expires_at = m.expires_at.map(tracing::field::display),
+                "returning cached secret"
+            );
+            print!("{value}");
+            return Ok(());
+        }
+    };
+    debug!(
+        reason,
+        expires_at = meta.and_then(|m| m.expires_at).map(tracing::field::display),
+        "not using the cached value"
+    );
 
     // Determine source: CLI args take priority, fall back to stored source
-    let (cmd_str, src_type) = if let Some(ref sh) = source_sh {
-        (sh.clone(), SourceType::Sh)
+    let (cmd_str, src_type, source_from) = if let Some(ref sh) = source_sh {
+        (sh.clone(), SourceType::Sh, "command line")
     } else if let Some(ref cmd) = source_cmd {
-        (cmd.clone(), SourceType::Cmd)
+        (cmd.clone(), SourceType::Cmd, "command line")
     } else if let Some(meta) = meta {
         match (&meta.source_command, &meta.source_type) {
-            (Some(cmd), Some(st)) => (cmd.clone(), *st),
+            (Some(cmd), Some(st)) => (cmd.clone(), *st, "cached entry"),
             _ => return Err(HemliError::NoSource.into()),
         }
     } else {
         return Err(HemliError::NoSource.into());
     };
 
-    debug!(command = %cmd_str, source_type = ?src_type, "fetching secret from source");
+    debug!(
+        command = %cmd_str,
+        source_type = ?src_type,
+        source_from,
+        "fetching secret from source"
+    );
     let value = source::fetch_secret(&cmd_str, &src_type)?;
 
-    // Determine TTL: CLI arg takes priority, fall back to existing entry's TTL
-    let effective_ttl = ttl.or_else(|| meta.and_then(|m| m.ttl_seconds));
-
-    if !no_store {
+    if no_store {
+        debug!("not storing the secret");
+    } else {
+        // CLI arg takes priority, fall back to existing entry's TTL
+        let (effective_ttl, ttl_from) = match (ttl, meta.and_then(|m| m.ttl_seconds)) {
+            (Some(ttl), _) => (Some(ttl), Some("command line")),
+            (None, Some(ttl)) => (Some(ttl), Some("cached entry")),
+            (None, None) => (None, None),
+        };
         let new_meta = SecretMeta::new(Some(cmd_str), Some(src_type), effective_ttl);
         let key = match key {
             Some(key) => key,
             None => ctx.key_store.load_or_create(&ctx.cache)?,
         };
         ctx.cache.set(&key, namespace, secret, &new_meta, &value)?;
-        debug!("stored secret in cache");
+        debug!(
+            ttl_seconds = effective_ttl,
+            ttl_from,
+            expires_at = new_meta.expires_at.map(tracing::field::display),
+            "stored secret in cache"
+        );
     }
 
     print!("{value}");
     Ok(())
 }
 
+#[instrument(name = "delete", level = "debug", skip_all, fields(%namespace, %secret))]
 fn cmd_delete(ctx: &Ctx, namespace: &str, secret: &str) -> Result<()> {
     ctx.cache.delete(namespace, secret)?;
     eprintln!("Deleted secret '{secret}' from namespace '{namespace}'");
@@ -189,6 +223,7 @@ struct InspectOutput<'a> {
     meta: &'a SecretMeta,
 }
 
+#[instrument(name = "inspect", level = "debug", skip_all, fields(%namespace, %secret))]
 fn cmd_inspect(ctx: &Ctx, namespace: &str, secret: &str) -> Result<()> {
     let key = ctx.key_store.load()?;
     let cached = ctx
@@ -209,6 +244,7 @@ fn cmd_inspect(ctx: &Ctx, namespace: &str, secret: &str) -> Result<()> {
     Ok(())
 }
 
+#[instrument(name = "edit", level = "debug", skip_all, fields(%namespace, %secret))]
 fn cmd_edit(
     ctx: &Ctx,
     namespace: &str,
