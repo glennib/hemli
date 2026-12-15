@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/glennib/hemli/compare/v0.2.0...v0.2.1) - 2026-12-15
+
+### Added
+
+- take the log filter from --log / HEMLI_LOG instead of RUST_LOG
+- add --version and a repository link to the help output
+
+### Other
+
+- rewrite the README as an introduction to hemli
+
 ## [0.2.0](https://github.com/glennib/hemli/compare/v0.1.7...v0.2.0) - 2026-12-14
 
 hemli no longer stores secrets in the OS keyring.
