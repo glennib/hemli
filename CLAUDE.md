@@ -22,7 +22,7 @@ This project uses `mise` for task orchestration and `cargo nextest` as the test 
 
 The codebase follows a three-layer design:
 
-**CLI Layer** (`src/cli.rs`) — Clap-based argument parsing. Six subcommands: `get`, `delete`, `list`, `inspect`, `edit`, `completions`. Global flags `--key-store`, `--key-file` and `--cache-dir` select where the private key and the cache live. Several flags support env var fallbacks via clap's `env` attribute: `HEMLI_NAMESPACE`, `HEMLI_NO_STORE`, `HEMLI_FORCE_REFRESH`, `HEMLI_NO_REFRESH`, `HEMLI_KEY_STORE`, `HEMLI_KEY_FILE`, `HEMLI_CACHE_DIR`.
+**CLI Layer** (`src/cli.rs`) — Clap-based argument parsing. Six subcommands: `get`, `delete`, `list`, `inspect`, `edit`, `completions`. Global flags `--key-store`, `--key-file` and `--cache-dir` select where the private key and the cache live. The global `--log` flag sets the tracing filter. Several flags support env var fallbacks via clap's `env` attribute: `HEMLI_NAMESPACE`, `HEMLI_NO_STORE`, `HEMLI_FORCE_REFRESH`, `HEMLI_NO_REFRESH`, `HEMLI_KEY_STORE`, `HEMLI_KEY_FILE`, `HEMLI_CACHE_DIR`, `HEMLI_LOG`.
 
 **Command Handlers** (`src/main.rs`) — Business logic for each subcommand:
 - `cmd_get`: Load key and check cache → if expired/missing, fetch from source command → store in cache (creating the key if needed) → print to stdout
@@ -49,4 +49,4 @@ Only `get` without `--no-store` creates a key. `list`, `edit` and `delete` never
 
 ## Logging
 
-Uses `tracing`/`tracing-subscriber` to stderr, controlled via `RUST_LOG` env var (e.g., `RUST_LOG=debug hemli get ...`).
+Uses `tracing`/`tracing-subscriber` to stderr, filtered by the global `--log` flag or the `HEMLI_LOG` env var (e.g., `HEMLI_LOG=debug hemli get ...`), in `EnvFilter` directive syntax. The default is `error`; `RUST_LOG` is not read.

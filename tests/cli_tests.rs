@@ -16,6 +16,8 @@ fn hemli_cmd() -> Command {
         "HEMLI_KEY_STORE",
         "HEMLI_KEY_FILE",
         "HEMLI_CACHE_DIR",
+        "HEMLI_LOG",
+        "RUST_LOG",
     ] {
         cmd.env_remove(var);
     }
@@ -151,6 +153,41 @@ fn test_force_refresh_and_no_refresh_conflict() {
         .args(["get", "-n", "ns", "sec", "--force-refresh", "--no-refresh"])
         .assert()
         .failure();
+}
+
+#[test]
+fn test_log_filter_from_env_and_flag() {
+    let sb = Sandbox::new();
+
+    sb.cmd()
+        .env("HEMLI_LOG", "debug")
+        .arg("list")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("resolved storage"));
+
+    sb.cmd()
+        .env("HEMLI_LOG", "error")
+        .args(["list", "--log", "debug"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("resolved storage"));
+
+    sb.cmd()
+        .env("RUST_LOG", "debug")
+        .arg("list")
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn test_invalid_log_filter_errors() {
+    hemli_cmd()
+        .args(["--log", "hemli=loud", "list"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid log filter"));
 }
 
 #[test]

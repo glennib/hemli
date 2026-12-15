@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::Parser;
 use clap::Subcommand;
 use clap_complete::Shell;
+use tracing_subscriber::EnvFilter;
 
 use crate::key::KeyStoreKind;
 
@@ -16,6 +17,12 @@ fn parse_ttl(s: &str) -> Result<i64, String> {
     humantime::parse_duration(s)
         .map(|d| d.as_secs() as i64)
         .map_err(|e| format!("invalid TTL '{s}': {e}"))
+}
+
+fn parse_log_filter(s: &str) -> Result<String, String> {
+    EnvFilter::try_new(s)
+        .map(|_| s.to_owned())
+        .map_err(|e| format!("invalid log filter '{s}': {e}"))
 }
 
 /// Secret management CLI for local development
@@ -62,6 +69,18 @@ pub struct Cli {
     /// e.g. ~/.cache/hemli]
     #[arg(long, global = true, env = "HEMLI_CACHE_DIR")]
     pub cache_dir: Option<PathBuf>,
+
+    /// Which log messages to print to stderr, e.g. "debug" or "hemli=trace"
+    ///
+    /// Takes tracing-subscriber's EnvFilter directives. RUST_LOG is not read.
+    #[arg(
+        long,
+        global = true,
+        env = "HEMLI_LOG",
+        default_value = "error",
+        value_parser = parse_log_filter
+    )]
+    pub log: String,
 }
 
 #[derive(Debug, Subcommand)]
@@ -551,6 +570,24 @@ mod tests {
     #[test]
     fn missing_namespace_errors() {
         let result = Cli::try_parse_from(["hemli", "get", "mysecret"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn log_defaults_to_error() {
+        let cli = Cli::try_parse_from(["hemli", "list"]).unwrap();
+        assert_eq!(cli.log, "error");
+    }
+
+    #[test]
+    fn log_is_global() {
+        let cli = Cli::try_parse_from(["hemli", "list", "--log", "hemli=debug"]).unwrap();
+        assert_eq!(cli.log, "hemli=debug");
+    }
+
+    #[test]
+    fn invalid_log_filter_errors() {
+        let result = Cli::try_parse_from(["hemli", "--log", "hemli=loud", "list"]);
         assert!(result.is_err());
     }
 

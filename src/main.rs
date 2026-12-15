@@ -39,12 +39,12 @@ impl Ctx {
 }
 
 fn main() -> Result<()> {
+    let cli = Cli::parse();
+
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env())
+        .with_env_filter(EnvFilter::new(&cli.log))
         .with_writer(std::io::stderr)
         .init();
-
-    let cli = Cli::parse();
 
     if let Command::Completions { shell } = cli.command {
         let mut cmd = Cli::command();

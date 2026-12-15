@@ -230,7 +230,7 @@ There is nothing to repair.
 The project uses [mise](https://mise.jdx.dev) to run its tasks.
 `mise run ci` runs the same checks as CI: formatting, clippy, the tests and a build.
 `cargo nextest run -- --ignored` runs the tests that use the real OS key stores.
-Set `RUST_LOG=debug` to see what hemli is doing.
+Pass `--log debug` or set `HEMLI_LOG=debug` to see what hemli is doing.
 
 ## License
 
