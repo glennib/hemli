@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2](https://github.com/glennib/hemli/compare/v0.2.1...v0.2.2) - 2026-12-15
+
+### Added
+
+- log why `get` fetches, and where its source and TTL come from
+
+### Fixed
+
+- keep ANSI colour codes out of logs written to a pipe or file
+
 ## [0.2.1](https://github.com/glennib/hemli/compare/v0.2.0...v0.2.1) - 2026-12-15
 
 ### Added
