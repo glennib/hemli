@@ -12,11 +12,13 @@ pub fn fetch_secret(command: &str, source_type: &SourceType) -> Result<String, H
     let output = match source_type {
         SourceType::Sh => Command::new("sh").arg("-c").arg(command).output()?,
         SourceType::Cmd => {
-            let parts: Vec<&str> = command.split_whitespace().collect();
-            if parts.is_empty() {
+            let parts = shell_words::split(command).map_err(|e| {
+                HemliError::SourceFailed(format!("cannot split the command into arguments: {e}"))
+            })?;
+            let Some((program, args)) = parts.split_first() else {
                 return Err(HemliError::SourceFailed("empty command".into()));
-            }
-            Command::new(parts[0]).args(&parts[1..]).output()?
+            };
+            Command::new(program).args(args).output()?
         }
     };
     debug!(
@@ -56,6 +58,25 @@ mod tests {
     fn cmd_echo() {
         let result = fetch_secret("echo hello", &SourceType::Cmd).unwrap();
         assert_eq!(result, "hello");
+    }
+
+    #[test]
+    fn cmd_quoted_argument() {
+        let result = fetch_secret(r#"printf %s|%s 'a b' "c  d""#, &SourceType::Cmd).unwrap();
+        assert_eq!(result, "a b|c  d");
+    }
+
+    #[test]
+    fn cmd_unbalanced_quote() {
+        match fetch_secret("echo 'a", &SourceType::Cmd) {
+            Err(HemliError::SourceFailed(msg)) => assert!(msg.contains("split")),
+            other => panic!("expected SourceFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cmd_empty() {
+        assert!(fetch_secret("  ", &SourceType::Cmd).is_err());
     }
 
     #[test]

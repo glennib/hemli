@@ -316,6 +316,21 @@ fn test_force_refresh() {
 }
 
 #[test]
+fn test_source_cmd_takes_quoted_arguments() {
+    let sb = Sandbox::new();
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec", "--source-cmd", "printf %s 'a  b'"])
+        .assert()
+        .success()
+        .stdout("a  b");
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec2", "--source-cmd", "printf %s 'a b"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("cannot split"));
+}
+
+#[test]
 fn test_changed_source_fetches_again() {
     let sb = Sandbox::new();
     let get = |args: &[&str]| {

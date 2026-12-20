@@ -81,8 +81,8 @@ You can pass the namespace with `-n` each time, or set `HEMLI_NAMESPACE` once fo
 
 The first `get` of a secret needs a source.
 `--source-sh` runs the command with `sh -c`, so quotes, pipes and `$VARIABLES` work as they would in your shell.
-`--source-cmd` splits the command on whitespace and runs it without a shell,
-so it can't handle an argument that contains spaces.
+`--source-cmd` splits the command into arguments the way a shell would, so quotes and backslashes work,
+and runs it without a shell, so `$VARIABLES`, globs and pipes don't.
 On Windows, `--source-sh` needs an `sh` on the `PATH`, such as the one that comes with Git for Windows.
 
 hemli removes leading and trailing whitespace from the command's output,

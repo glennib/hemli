@@ -24,6 +24,16 @@ fn parse_ttl(s: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("TTL '{s}' is not between 1 second and 100 years"))
 }
 
+/// Checks that a --source-cmd command splits into arguments, so that a bad
+/// one fails before anything runs or is stored.
+fn parse_source_cmd(s: &str) -> Result<String, String> {
+    match shell_words::split(s) {
+        Ok(parts) if !parts.is_empty() => Ok(s.to_owned()),
+        Ok(_) => Err("the command is empty".to_owned()),
+        Err(e) => Err(format!("cannot split '{s}' into arguments: {e}")),
+    }
+}
+
 fn parse_log_filter(s: &str) -> Result<String, String> {
     EnvFilter::try_new(s)
         .map(|_| s.to_owned())
@@ -163,10 +173,13 @@ pub enum Command {
 
         /// Source command to run directly
         ///
-        /// The command string is split on whitespace and executed directly
-        /// without a shell. Use this when you don't need shell features.
-        /// Mutually exclusive with --source-sh.
-        #[arg(long, conflicts_with = "source_sh")]
+        /// The command string is split into arguments the way a POSIX shell
+        /// splits words, so single quotes, double quotes and backslashes
+        /// work, and is executed directly without a shell. Variables, globs,
+        /// pipes and redirects are not expanded. Use this when you don't need
+        /// shell features, or have no `sh`. Mutually exclusive with
+        /// --source-sh.
+        #[arg(long, conflicts_with = "source_sh", value_parser = parse_source_cmd)]
         source_cmd: Option<String>,
     },
 
@@ -252,8 +265,9 @@ pub enum Command {
         /// New source command (direct)
         ///
         /// Replaces the stored source command and sets the source type to
-        /// "cmd". Mutually exclusive with --source-sh.
-        #[arg(long, conflicts_with = "source_sh")]
+        /// "cmd". It is split into arguments as for `hemli get --source-cmd`.
+        /// Mutually exclusive with --source-sh.
+        #[arg(long, conflicts_with = "source_sh", value_parser = parse_source_cmd)]
         source_cmd: Option<String>,
     },
 
@@ -317,6 +331,17 @@ mod tests {
                 assert_eq!(source_cmd.as_deref(), Some("my-cmd arg1"));
             }
             _ => panic!("expected Get"),
+        }
+    }
+
+    #[test]
+    fn source_cmd_must_split() {
+        for sub in ["get", "edit"] {
+            for bad in ["echo 'a", "echo \"a", "", "  "] {
+                let result =
+                    Cli::try_parse_from(["hemli", sub, "-n", "ns", "sec", "--source-cmd", bad]);
+                assert!(result.is_err(), "{sub} accepted {bad:?}");
+            }
         }
     }
 
