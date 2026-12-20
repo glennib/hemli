@@ -113,6 +113,7 @@ hemli get -n myapp api_token --ttl 2h \
 
 `--ttl` takes a duration like `30m`, `8h` or `1d12h`, or a number of seconds, from 1 second up to 100 years.
 Once a secret's TTL has passed, the next `get` runs its stored source command again and caches the new value.
+A `get` with a different `--ttl` replaces the cached secret's TTL, counted from when the secret was fetched.
 A secret cached without a TTL stays cached until you delete it or hemli loses its key.
 
 If you have rotated a secret and don't want to wait for the TTL, fetch it again right away:

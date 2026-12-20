@@ -124,21 +124,44 @@ fn cmd_get(
     source_cmd: Option<String>,
 ) -> Result<()> {
     let key = ctx.key_store.load()?;
-    let cached = ctx.cache.get(key.as_ref(), namespace, secret)?;
-    let meta = cached.as_ref().map(|c| &c.meta);
-    let cached_value = cached.as_ref().and_then(|c| c.value.as_deref());
+    let (mut meta, cached_value) = match ctx.cache.get(key.as_ref(), namespace, secret)? {
+        Some(cached) => (Some(cached.meta), cached.value),
+        None => (None, None),
+    };
 
     let cli_source = match (source_sh, source_cmd) {
         (Some(sh), _) => Some((sh, SourceType::Sh)),
         (None, Some(cmd)) => Some((cmd, SourceType::Cmd)),
         (None, None) => None,
     };
-    let source_changed = match (&cli_source, meta) {
+    let source_changed = match (&cli_source, &meta) {
         (Some((cmd, st)), Some(m)) => {
             m.source_command.as_deref() != Some(cmd.as_str()) || m.source_type != Some(*st)
         }
         _ => false,
     };
+
+    // Without this, a TTL changed in a script would only take effect at the
+    // next fetch.
+    if let (Some(ttl), Some(m), Some(_)) = (ttl, meta.as_mut(), &cached_value)
+        && !force_refresh
+        && !source_changed
+        && m.ttl_seconds != Some(ttl)
+    {
+        m.ttl_seconds = Some(ttl);
+        m.recalculate_expires_at()?;
+        if !no_store {
+            ctx.cache.set_meta(namespace, secret, m)?;
+        }
+        debug!(
+            ttl_seconds = ttl,
+            expires_at = m.expires_at.map(tracing::field::display),
+            stored = !no_store,
+            "applied the TTL from the command line to the cached secret"
+        );
+    }
+    let meta = meta.as_ref();
+    let cached_value = cached_value.as_deref();
 
     if no_refresh {
         let value = cached_value.ok_or_else(|| not_found(namespace, secret))?;

@@ -144,6 +144,10 @@ pub enum Command {
         /// omitted, falls back to the TTL stored with the existing cached
         /// secret, or no expiration if none was ever set.
         ///
+        /// A TTL that differs from the cached secret's replaces it, and the
+        /// expiration is recalculated from when the secret was fetched, as
+        /// with `hemli edit --ttl`.
+        ///
         /// Accepts a human-readable duration (e.g. "2h", "30m", "1d12h")
         /// or a plain number of seconds, from 1 second up to 100 years.
         #[arg(long, value_parser = parse_ttl)]

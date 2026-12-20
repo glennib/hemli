@@ -356,6 +356,46 @@ fn test_changed_source_fetches_again() {
 }
 
 #[test]
+fn test_changed_ttl_applies_to_cached_secret() {
+    let sb = Sandbox::new();
+    let get = |ttl: &str, extra: &[&str]| {
+        let out = sb
+            .cmd()
+            .args(["get", "-n", "ns", "sec", "--ttl", ttl])
+            .args(["--source-sh", "date +%s%N"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let ttl_seconds = || {
+        let out = sb
+            .cmd()
+            .args(["inspect", "-n", "ns", "sec"])
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        json["ttl_seconds"].as_i64()
+    };
+
+    let first = get("8h", &[]);
+    assert_eq!(ttl_seconds(), Some(8 * 3600));
+
+    // --no-store uses the new TTL for this call but leaves the entry alone.
+    assert_eq!(get("1h", &["--no-store"]), first);
+    assert_eq!(ttl_seconds(), Some(8 * 3600));
+
+    assert_eq!(get("1h", &[]), first);
+    assert_eq!(ttl_seconds(), Some(3600));
+
+    // The new TTL counts from when the secret was fetched.
+    assert_eq!(get("1", &[]), first);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_ne!(get("1", &[]), first);
+}
+
+#[test]
 fn test_out_of_range_ttl_is_rejected_before_fetching() {
     let sb = Sandbox::new();
     let marker = sb.dir.path().join("fetched");
