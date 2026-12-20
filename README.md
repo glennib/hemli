@@ -44,6 +44,10 @@ so the files in the cache directory are useless to anyone who gets hold of them 
   Any process you start can run `hemli get`, and on Linux the default key stores let it read the key as well.
   The encryption protects the cache files when they are read somewhere else: in a backup, on a copy of your disk,
   or on Linux after a reboot.
+  Nor does it check a cached secret's source command before running it again when the copy expires,
+  so anyone who can write to the cache directory can make hemli run a command of their choosing.
+  `hemli inspect` shows the stored command.
+  A `get` that passes the source, as the script in [In a project](#in-a-project) does, runs that one instead.
 - It doesn't hide what you have cached.
   The namespace, name, TTL and source command of each secret are stored in plain text next to the encrypted value.
   That is what lets `hemli list` work without the key,
