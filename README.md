@@ -154,6 +154,7 @@ exec npm run dev "$@"
 
 Passing the source on every call costs nothing,
 because hemli only runs it when there is no cached copy or the copy has expired.
+If you change the source, say to point at another project, the next call fetches the secret again with the new one.
 Anyone who checks out the project and has access to the secret manager can run `bin/dev` as it is.
 
 When a project needs several secrets, or different values per environment,

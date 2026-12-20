@@ -316,6 +316,46 @@ fn test_force_refresh() {
 }
 
 #[test]
+fn test_changed_source_fetches_again() {
+    let sb = Sandbox::new();
+    let get = |args: &[&str]| {
+        let mut cmd = sb.cmd();
+        cmd.args(["get", "-n", "ns", "sec"]).args(args);
+        cmd
+    };
+    get(&["--source-sh", "echo OLD-PROJECT"])
+        .assert()
+        .success()
+        .stdout("OLD-PROJECT");
+    get(&["--source-sh", "echo NEW-PROJECT"])
+        .assert()
+        .success()
+        .stdout("NEW-PROJECT");
+    get(&[]).assert().success().stdout("NEW-PROJECT");
+
+    // The same command with another source type is a different source.
+    get(&["--source-cmd", "echo NEW-PROJECT"])
+        .assert()
+        .success();
+    sb.cmd()
+        .args(["inspect", "-n", "ns", "sec"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#""source_type": "cmd""#));
+
+    get(&["--source-cmd", "echo NEW-PROJECT", "--no-refresh"])
+        .assert()
+        .success()
+        .stdout("NEW-PROJECT")
+        .stderr("");
+    get(&["--source-sh", "echo OTHER-PROJECT", "--no-refresh"])
+        .assert()
+        .success()
+        .stdout("NEW-PROJECT")
+        .stderr(predicate::str::contains("different source command"));
+}
+
+#[test]
 fn test_out_of_range_ttl_is_rejected_before_fetching() {
     let sb = Sandbox::new();
     let marker = sb.dir.path().join("fetched");

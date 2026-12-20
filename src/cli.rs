@@ -98,7 +98,9 @@ pub enum Command {
     ///
     /// When a secret is stored with a source command, subsequent calls will
     /// automatically re-fetch using that stored source when the TTL expires --
-    /// no need to pass --source-sh/--source-cmd again.
+    /// no need to pass --source-sh/--source-cmd again. A source that differs
+    /// from the stored one, in its command or its type, fetches the secret
+    /// again and replaces the stored source.
     Get {
         /// Namespace for the secret
         ///
@@ -121,8 +123,10 @@ pub enum Command {
 
         /// Only return cached value, never refresh
         ///
-        /// Returns the cached secret even if expired. Errors if no cached
-        /// value exists. Mutually exclusive with --force-refresh.
+        /// Returns the cached secret even if expired, or if it was fetched
+        /// with a different source than the one given, which prints a
+        /// warning. Errors if no cached value exists. Mutually exclusive with
+        /// --force-refresh.
         #[arg(long, env = "HEMLI_NO_REFRESH", conflicts_with = "force_refresh")]
         no_refresh: bool,
 

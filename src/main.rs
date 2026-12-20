@@ -128,8 +128,26 @@ fn cmd_get(
     let meta = cached.as_ref().map(|c| &c.meta);
     let cached_value = cached.as_ref().and_then(|c| c.value.as_deref());
 
+    let cli_source = match (source_sh, source_cmd) {
+        (Some(sh), _) => Some((sh, SourceType::Sh)),
+        (None, Some(cmd)) => Some((cmd, SourceType::Cmd)),
+        (None, None) => None,
+    };
+    let source_changed = match (&cli_source, meta) {
+        (Some((cmd, st)), Some(m)) => {
+            m.source_command.as_deref() != Some(cmd.as_str()) || m.source_type != Some(*st)
+        }
+        _ => false,
+    };
+
     if no_refresh {
         let value = cached_value.ok_or_else(|| not_found(namespace, secret))?;
+        if source_changed {
+            eprintln!(
+                "Warning: the cached value of '{secret}' in namespace '{namespace}' was fetched \
+                 with a different source command; returning it anyway because of --no-refresh."
+            );
+        }
         debug!(
             expires_at = meta.and_then(|m| m.expires_at).map(tracing::field::display),
             "returning cached secret without checking expiry"
@@ -143,6 +161,7 @@ fn cmd_get(
         (Some(_), None) if key.is_none() => "no key to decrypt the cached value",
         (Some(_), None) => "cached value cannot be decrypted",
         (Some(_), Some(_)) if force_refresh => "refresh forced",
+        (Some(_), Some(_)) if source_changed => "source changed",
         (Some(m), Some(_)) if m.is_expired() => "cached value expired",
         (Some(m), Some(value)) => {
             debug!(
@@ -160,17 +179,17 @@ fn cmd_get(
     );
 
     // Determine source: CLI args take priority, fall back to stored source
-    let (cmd_str, src_type, source_from) = if let Some(ref sh) = source_sh {
-        (sh.clone(), SourceType::Sh, "command line")
-    } else if let Some(ref cmd) = source_cmd {
-        (cmd.clone(), SourceType::Cmd, "command line")
-    } else if let Some(meta) = meta {
-        match (&meta.source_command, &meta.source_type) {
-            (Some(cmd), Some(st)) => (cmd.clone(), *st, "cached entry"),
-            _ => return Err(HemliError::NoSource.into()),
-        }
-    } else {
-        return Err(HemliError::NoSource.into());
+    let (cmd_str, src_type, source_from) = match (cli_source, meta) {
+        (Some((cmd, st)), _) => (cmd, st, "command line"),
+        (
+            None,
+            Some(SecretMeta {
+                source_command: Some(cmd),
+                source_type: Some(st),
+                ..
+            }),
+        ) => (cmd.clone(), *st, "cached entry"),
+        _ => return Err(HemliError::NoSource.into()),
     };
 
     // CLI arg takes priority, fall back to existing entry's TTL

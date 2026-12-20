@@ -25,7 +25,7 @@ The codebase follows a three-layer design:
 **CLI Layer** (`src/cli.rs`) — Clap-based argument parsing. Six subcommands: `get`, `delete`, `list`, `inspect`, `edit`, `completions`. Global flags `--key-store`, `--key-file` and `--cache-dir` select where the private key and the cache live. The global `--log` flag sets the tracing filter. Several flags support env var fallbacks via clap's `env` attribute: `HEMLI_NAMESPACE`, `HEMLI_NO_STORE`, `HEMLI_FORCE_REFRESH`, `HEMLI_NO_REFRESH`, `HEMLI_KEY_STORE`, `HEMLI_KEY_FILE`, `HEMLI_CACHE_DIR`, `HEMLI_LOG`.
 
 **Command Handlers** (`src/main.rs`) — Business logic for each subcommand:
-- `cmd_get`: Load key and check cache → if expired/missing, fetch from source command → store in cache (creating the key if needed) → print to stdout
+- `cmd_get`: Load key and check cache → if expired/missing or given a different source, fetch from source command → store in cache (creating the key if needed) → print to stdout
 - `cmd_delete`: Remove the cache file
 - `cmd_list`: List cached secrets from their plaintext metadata, optionally filter by namespace
 - `cmd_inspect`: Print metadata and, if it decrypts, the value as JSON
