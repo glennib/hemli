@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/glennib/hemli/compare/v0.2.2...v0.3.0) - 2026-12-20
+
+### Fixed
+
+- [**breaking**] split --source-cmd into arguments like a shell
+- apply a changed --ttl from get to the cached secret
+- fetch again when get is given a different source
+- reject TTLs that are zero, negative or too large
+
+### Other
+
+- say that hemli runs a stored source command without checking it
+
 ## [0.2.2](https://github.com/glennib/hemli/compare/v0.2.1...v0.2.2) - 2026-12-15
 
 ### Added
