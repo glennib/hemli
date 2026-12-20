@@ -357,7 +357,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::new(dir.path().join("cache"));
         let old = Key::generate();
-        let meta = SecretMeta::new(Some("echo v".into()), None, None);
+        let meta = SecretMeta::new(Some("echo v".into()), None, None).unwrap();
         cache.set(&old, "ns", "sec", &meta, "v").unwrap();
         let new = file_store(dir.path(), true).load_or_create(&cache).unwrap();
         let cached = cache.get(Some(&new), "ns", "sec").unwrap().unwrap();

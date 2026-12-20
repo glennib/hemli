@@ -252,7 +252,7 @@ mod tests {
     use super::*;
 
     fn meta() -> SecretMeta {
-        SecretMeta::new(Some("echo hi".into()), None, Some(60))
+        SecretMeta::new(Some("echo hi".into()), None, Some(60)).unwrap()
     }
 
     #[test]
@@ -338,7 +338,7 @@ mod tests {
         cache.set(&key, "ns", "sec", &m, "v").unwrap();
 
         m.ttl_seconds = Some(7200);
-        m.recalculate_expires_at();
+        m.recalculate_expires_at().unwrap();
         assert!(cache.set_meta("ns", "sec", &m).unwrap());
         let got = cache.get(Some(&key), "ns", "sec").unwrap().unwrap();
         assert_eq!(got.value.as_deref(), Some("v"));

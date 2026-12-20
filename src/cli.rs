@@ -6,17 +6,22 @@ use clap_complete::Shell;
 use tracing_subscriber::EnvFilter;
 
 use crate::key::KeyStoreKind;
+use crate::model;
 
 /// Parse a TTL value as either a human-readable duration (e.g. "2h", "30m",
 /// "1d12h") or a plain integer (interpreted as seconds for backwards
-/// compatibility).
+/// compatibility). Accepts 1 second up to 100 years.
 fn parse_ttl(s: &str) -> Result<i64, String> {
-    if let Ok(secs) = s.parse::<i64>() {
-        return Ok(secs);
-    }
-    humantime::parse_duration(s)
-        .map(|d| d.as_secs() as i64)
-        .map_err(|e| format!("invalid TTL '{s}': {e}"))
+    let secs = match s.parse::<i128>() {
+        Ok(secs) => secs,
+        Err(_) => humantime::parse_duration(s)
+            .map(|d| d.as_secs().into())
+            .map_err(|e| format!("invalid TTL '{s}': {e}"))?,
+    };
+    i64::try_from(secs)
+        .ok()
+        .filter(|&secs| model::is_valid_ttl(secs))
+        .ok_or_else(|| format!("TTL '{s}' is not between 1 second and 100 years"))
 }
 
 fn parse_log_filter(s: &str) -> Result<String, String> {
@@ -136,7 +141,7 @@ pub enum Command {
         /// secret, or no expiration if none was ever set.
         ///
         /// Accepts a human-readable duration (e.g. "2h", "30m", "1d12h")
-        /// or a plain number of seconds.
+        /// or a plain number of seconds, from 1 second up to 100 years.
         #[arg(long, value_parser = parse_ttl)]
         ttl: Option<i64>,
 
@@ -218,7 +223,7 @@ pub enum Command {
         /// --clear-ttl.
         ///
         /// Accepts a human-readable duration (e.g. "2h", "30m", "1d12h")
-        /// or a plain number of seconds.
+        /// or a plain number of seconds, from 1 second up to 100 years.
         #[arg(long, conflicts_with = "clear_ttl", value_parser = parse_ttl)]
         ttl: Option<i64>,
 
@@ -380,6 +385,33 @@ mod tests {
             }
             _ => panic!("expected Get"),
         }
+    }
+
+    #[test]
+    fn ttl_range() {
+        assert_eq!(parse_ttl("1"), Ok(1));
+        assert_eq!(parse_ttl("100y"), Ok(model::MAX_TTL_SECONDS));
+        assert_eq!(
+            parse_ttl(&model::MAX_TTL_SECONDS.to_string()),
+            Ok(model::MAX_TTL_SECONDS)
+        );
+        for invalid in [
+            "0",
+            "-60",
+            "500ms",
+            "101y",
+            "9999999999999",
+            "99999999999999999999",
+            "1000000y",
+        ] {
+            assert!(parse_ttl(invalid).is_err(), "{invalid} was accepted");
+        }
+    }
+
+    #[test]
+    fn edit_rejects_negative_ttl() {
+        let result = Cli::try_parse_from(["hemli", "edit", "-n", "ns", "sec", "--ttl=-60"]);
+        assert!(result.is_err());
     }
 
     #[test]

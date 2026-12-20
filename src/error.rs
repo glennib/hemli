@@ -14,6 +14,12 @@ pub enum HemliError {
     )]
     NoModifications,
 
+    #[error(
+        "the cached TTL of {0} seconds is not between 1 second and 100 years; set another with \
+         `hemli edit --ttl` or remove it with `hemli edit --clear-ttl`"
+    )]
+    InvalidTtl(i64),
+
     #[error("source command failed: {0}")]
     SourceFailed(String),
 

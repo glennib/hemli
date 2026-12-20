@@ -316,6 +316,67 @@ fn test_force_refresh() {
 }
 
 #[test]
+fn test_out_of_range_ttl_is_rejected_before_fetching() {
+    let sb = Sandbox::new();
+    let marker = sb.dir.path().join("fetched");
+    for ttl in ["9999999999999", "-60", "0", "500ms", "101y"] {
+        sb.cmd()
+            .args([
+                "get",
+                "-n",
+                "ns",
+                "sec",
+                &format!("--ttl={ttl}"),
+                "--source-sh",
+            ])
+            .arg(format!("touch {}", marker.display()))
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(
+                "not between 1 second and 100 years",
+            ));
+    }
+    assert!(!marker.exists());
+}
+
+#[test]
+fn test_invalid_cached_ttl_fails_without_fetching() {
+    let sb = Sandbox::new();
+    let marker = sb.dir.path().join("fetched");
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec", "--ttl", "1h", "--source-sh"])
+        .arg(format!("touch {} && echo v", marker.display()))
+        .assert()
+        .success();
+    fs::remove_file(&marker).unwrap();
+
+    // What older versions stored for --ttl=-60.
+    let path = &sb.secret_files()[0];
+    let mut file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    file["ttl_seconds"] = (-60).into();
+    file["expires_at"] = "2000-01-01T00:00:00Z".into();
+    fs::write(path, file.to_string()).unwrap();
+
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("hemli edit --ttl"));
+    assert!(!marker.exists());
+
+    sb.cmd()
+        .args(["edit", "-n", "ns", "sec", "--clear-ttl"])
+        .assert()
+        .success();
+    sb.cmd()
+        .args(["get", "-n", "ns", "sec"])
+        .assert()
+        .success()
+        .stdout("v");
+}
+
+#[test]
 fn test_list_inspect_edit_delete() {
     let sb = Sandbox::new();
     for (ns, sec) in [("ns-b", "x"), ("ns-a", "y"), ("ns-a", "x")] {

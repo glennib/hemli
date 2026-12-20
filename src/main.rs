@@ -173,6 +173,18 @@ fn cmd_get(
         return Err(HemliError::NoSource.into());
     };
 
+    // CLI arg takes priority, fall back to existing entry's TTL
+    let (effective_ttl, ttl_from) = match (ttl, meta.and_then(|m| m.ttl_seconds)) {
+        (Some(ttl), _) => (Some(ttl), Some("command line")),
+        (None, Some(ttl)) => (Some(ttl), Some("cached entry")),
+        (None, None) => (None, None),
+    };
+    // Built before fetching, so that an invalid cached TTL fails without
+    // running the source.
+    let new_meta = (!no_store)
+        .then(|| SecretMeta::new(Some(cmd_str.clone()), Some(src_type), effective_ttl))
+        .transpose()?;
+
     debug!(
         command = %cmd_str,
         source_type = ?src_type,
@@ -181,16 +193,7 @@ fn cmd_get(
     );
     let value = source::fetch_secret(&cmd_str, &src_type)?;
 
-    if no_store {
-        debug!("not storing the secret");
-    } else {
-        // CLI arg takes priority, fall back to existing entry's TTL
-        let (effective_ttl, ttl_from) = match (ttl, meta.and_then(|m| m.ttl_seconds)) {
-            (Some(ttl), _) => (Some(ttl), Some("command line")),
-            (None, Some(ttl)) => (Some(ttl), Some("cached entry")),
-            (None, None) => (None, None),
-        };
-        let new_meta = SecretMeta::new(Some(cmd_str), Some(src_type), effective_ttl);
+    if let Some(new_meta) = new_meta {
         let key = match key {
             Some(key) => key,
             None => ctx.key_store.load_or_create(&ctx.cache)?,
@@ -202,6 +205,8 @@ fn cmd_get(
             expires_at = new_meta.expires_at.map(tracing::field::display),
             "stored secret in cache"
         );
+    } else {
+        debug!("not storing the secret");
     }
 
     print!("{value}");
@@ -266,10 +271,10 @@ fn cmd_edit(
 
     if clear_ttl {
         meta.ttl_seconds = None;
-        meta.recalculate_expires_at();
+        meta.recalculate_expires_at()?;
     } else if let Some(ttl) = ttl {
         meta.ttl_seconds = Some(ttl);
-        meta.recalculate_expires_at();
+        meta.recalculate_expires_at()?;
     }
 
     if let Some(sh) = source_sh {
